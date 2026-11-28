@@ -201,19 +201,7 @@ func blockIPv6Iptables() error {
 		return fmt.Errorf("ip6tables not found: %w", err)
 	}
 
-	rules := [][]string{
-		{"-N", IPv6ChainName},
-		{"-A", IPv6ChainName, "-i", "lo", "-j", "ACCEPT"},
-		{"-A", IPv6ChainName, "-o", "lo", "-j", "ACCEPT"},
-		{"-A", IPv6ChainName, "-j", "DROP"},
-		{"-I", "OUTPUT", "1", "-j", IPv6ChainName},
-		{"-I", "INPUT", "1", "-j", IPv6ChainName},
-		{"-I", "FORWARD", "1", "-j", IPv6ChainName},
-	}
-
-	for _, rule := range rules {
-		_ = runCmd("ip6tables", rule...) // Ignore errors - rules might exist
-	}
+	emitIPv6BlockIptables()
 
 	// Verify the protection chain is actually hooked into OUTPUT; without this the
 	// "|| ignore" rule application above could report success while nothing applied.
@@ -221,6 +209,27 @@ func blockIPv6Iptables() error {
 		return fmt.Errorf("ip6tables IPv6 block not active after apply (verification failed)")
 	}
 	return nil
+}
+
+// emitIPv6BlockIptables emits the ip6tables argv for the IPv6 protection chain.
+// Pure (all mutations go through the runCmd seam) so it is testable without
+// root. Idempotent: each hook jump is removed before being re-inserted, so a
+// repeated block cannot stack jumps that a single unblock would orphan.
+func emitIPv6BlockIptables() {
+	_ = runCmd("ip6tables", "-N", IPv6ChainName) // ignore error - might already exist
+	for _, rule := range [][]string{
+		{"-A", IPv6ChainName, "-i", "lo", "-j", "ACCEPT"},
+		{"-A", IPv6ChainName, "-o", "lo", "-j", "ACCEPT"},
+		{"-A", IPv6ChainName, "-j", "DROP"},
+	} {
+		_ = runCmd("ip6tables", rule...) // Ignore errors - rules might exist
+	}
+
+	// De-dup the hook jumps: remove any prior jump before re-inserting.
+	for _, hook := range []string{"OUTPUT", "INPUT", "FORWARD"} {
+		_ = runCmd("ip6tables", "-D", hook, "-j", IPv6ChainName)
+		_ = runCmd("ip6tables", "-I", hook, "1", "-j", IPv6ChainName)
+	}
 }
 
 // isIPv6IptablesActive reports whether the IPv6 protection chain is hooked into

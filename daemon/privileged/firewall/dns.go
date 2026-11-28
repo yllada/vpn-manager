@@ -29,8 +29,8 @@ const (
 // Quad9); blocking these specific IPs avoids the false-positive of dropping all
 // HTTPS traffic.
 var doHProviderIPs = []string{
-	"1.1.1.1", "1.0.0.1",    // Cloudflare
-	"8.8.8.8", "8.8.4.4",    // Google
+	"1.1.1.1", "1.0.0.1", // Cloudflare
+	"8.8.8.8", "8.8.4.4", // Google
 	"9.9.9.9", "149.112.112.112", // Quad9
 }
 
@@ -54,6 +54,19 @@ func EnableDNSFirewall(vpnInterface string) error {
 		return fmt.Errorf("iptables not available: %w", err)
 	}
 
+	if err := emitDNSFirewallIptables(vpnInterface); err != nil {
+		return err
+	}
+
+	log.Printf("[firewall] DNS firewall enabled (interface: %s)", vpnInterface)
+	return nil
+}
+
+// emitDNSFirewallIptables emits the iptables argv for the DNS protection chain.
+// Pure (all mutations go through the runCmd seam) so it is testable without
+// root. Idempotent: the OUTPUT jump is removed before being re-inserted, so a
+// repeated enable cannot stack jumps that a single disable would orphan.
+func emitDNSFirewallIptables(vpnInterface string) error {
 	// Create our custom chain for DNS rules (ignore error - might exist)
 	if err := runCmd("iptables", "-N", DNSFirewallChainName); err != nil {
 		// Chain might already exist, try flushing it
@@ -93,6 +106,13 @@ func EnableDNSFirewall(vpnInterface string) error {
 		return fmt.Errorf("failed to add DNS TCP drop rule: %w", err)
 	}
 
+	// De-dup: remove any existing OUTPUT jump before inserting, so a repeated
+	// enable leaves exactly one jump (idempotent). Best-effort — no-op if absent.
+
+	// De-dup: remove any existing OUTPUT jump before inserting, so a repeated
+	// enable leaves exactly one jump (idempotent). Best-effort — no-op if absent.
+	_ = runCmd("iptables", "-D", "OUTPUT", "-j", DNSFirewallChainName)
+
 	// Insert our chain into OUTPUT at position 1 (before other rules)
 	if err := runCmd("iptables", "-I", "OUTPUT", "1", "-j", DNSFirewallChainName); err != nil {
 		// Clean up on failure
@@ -101,7 +121,6 @@ func EnableDNSFirewall(vpnInterface string) error {
 		return fmt.Errorf("failed to insert DNS chain into OUTPUT: %w", err)
 	}
 
-	log.Printf("[firewall] DNS firewall enabled (interface: %s)", vpnInterface)
 	return nil
 }
 
@@ -148,7 +167,7 @@ func UnblockDNSOverTLS() error {
 		_ = runCmd(args[0], args[1:]...) // Ignore errors
 	}
 
-log.Printf("[firewall] DNS-over-TLS blocking removed")
+	log.Printf("[firewall] DNS-over-TLS blocking removed")
 	return nil
 }
 

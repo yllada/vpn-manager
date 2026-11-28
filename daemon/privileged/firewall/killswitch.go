@@ -216,6 +216,8 @@ func enableKillSwitchIptables(vpnIface string, allowedIPs []string) error {
 	}
 
 	// Insert chain into OUTPUT
+	// De-dup first so a repeated enable leaves exactly one jump (idempotent).
+	_ = runCmd("iptables", "-D", "OUTPUT", "-j", KillSwitchChainName)
 	if err := runCmd("iptables", "-I", "OUTPUT", "1", "-j", KillSwitchChainName); err != nil {
 		return fmt.Errorf("failed to insert chain into OUTPUT: %w", err)
 	}
@@ -376,6 +378,7 @@ func enableBlockAllIptables() error {
 	}
 
 	// Insert chain into OUTPUT
+	_ = runCmd("iptables", "-D", "OUTPUT", "-j", KillSwitchChainName)
 	if err := runCmd("iptables", "-I", "OUTPUT", "1", "-j", KillSwitchChainName); err != nil {
 		return fmt.Errorf("failed to insert chain: %w", err)
 	}
