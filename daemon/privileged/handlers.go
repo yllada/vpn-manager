@@ -64,6 +64,14 @@ var (
 	fwUnblockDoH   = firewall.UnblockDNSOverHTTPS
 )
 
+// Seams for the WireGuard handlers. getWireGuardManager returns the singleton
+// (nil in tests); wgDisconnect is the fallback used when no manager is
+// available, so handler tests can script outcomes without a root daemon.
+var (
+	getWireGuardManager = func() *vpn.WireGuardManager { return GetWireGuardManager(log.Default()) }
+	wgDisconnect        = func(name string) error { return nil }
+)
+
 // initVPNManagers initializes the VPN managers as singletons.
 func initVPNManagers(logger *log.Logger) {
 	vpnManagersOnce.Do(func() {
@@ -779,10 +787,18 @@ func WireGuardDisconnectHandler(state *daemon.State) daemon.HandlerFunc {
 			return nil, err
 		}
 
+		if err := validate.InterfaceName(params.InterfaceName); err != nil {
+			return nil, err
+		}
+
 		ctx.Logger.Printf("Bringing down WireGuard interface %s", params.InterfaceName)
 
-		manager := GetWireGuardManager(ctx.Logger)
-		if err := manager.Disconnect(params.InterfaceName); err != nil {
+		manager := getWireGuardManager()
+		if manager == nil {
+			if err := wgDisconnect(params.InterfaceName); err != nil {
+				return nil, err
+			}
+		} else if err := manager.Disconnect(params.InterfaceName); err != nil {
 			return nil, err
 		}
 
