@@ -1,6 +1,21 @@
 package firewall
 
-import "testing"
+import (
+	"testing"
+)
+
+// v4Only filters a recorded command list down to iptables (IPv4) invocations,
+// so the S2 v4 idempotency pins are not skewed by the ip6tables (IPv6) hooks
+// emitted by T4, which share KillSwitchChainName.
+func v4Only(rec [][]string) [][]string {
+	out := make([][]string, 0, len(rec))
+	for _, c := range rec {
+		if c[0] == "iptables" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
 
 // countJumpInserts counts recorded argv lists that insert a hook jump ending in
 // "-j CHAIN" and containing "-I".
@@ -56,8 +71,8 @@ func TestEnableKillSwitchIptablesIdempotent(t *testing.T) {
 	if err := enableKillSwitchIptables("tun0", []string{"1.1.1.1"}); err != nil {
 		t.Fatalf("second enable: %v", err)
 	}
-	ins := countJumpInserts(*rec, KillSwitchChainName)
-	del := countJumpDeletes(*rec, KillSwitchChainName)
+	ins := countJumpInserts(v4Only(*rec), KillSwitchChainName)
+	del := countJumpDeletes(v4Only(*rec), KillSwitchChainName)
 	if ins != 2 {
 		t.Fatalf("expected 2 jump inserts across two enables, got %d", ins)
 	}

@@ -222,7 +222,76 @@ func enableKillSwitchIptables(vpnIface string, allowedIPs []string) error {
 		return fmt.Errorf("failed to insert chain into OUTPUT: %w", err)
 	}
 
+	// Also block IPv6 egress (best-effort; the v4 chain above is primary).
+	emitKillSwitchIptablesV6(vpnIface)
+
 	return nil
+}
+
+// emitKillSwitchIptablesV6 creates the ip6tables equivalents of the kill switch
+// so IPv6 egress is blocked the same way IPv4 is. Only loopback, established/
+// related and the VPN interface are allowed; everything else is dropped. This is
+// best-effort: when ip6tables is absent (hasIP6tables false) or a command fails,
+// IPv4 protection is left intact and a warning is logged.
+func emitKillSwitchIptablesV6(vpnIface string) {
+	if !hasIP6tables {
+		log.Printf("[firewall] ip6tables not available; IPv6 egress not blocked by kill switch (IPv4 still protected)")
+		return
+	}
+
+	// Create the chain (flush if it already exists).
+	if err := runCmd("ip6tables", "-N", KillSwitchChainName); err != nil {
+		_ = runCmd("ip6tables", "-F", KillSwitchChainName)
+	}
+
+	// Allow established connections and loopback.
+	_ = runCmd("ip6tables", "-A", KillSwitchChainName, "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT")
+	_ = runCmd("ip6tables", "-A", KillSwitchChainName, "-o", "lo", "-j", "ACCEPT")
+
+	// Allow traffic through the VPN interface (the tunnel).
+	_ = runCmd("ip6tables", "-A", KillSwitchChainName, "-o", vpnIface, "-j", "ACCEPT")
+
+	// Block everything else.
+	_ = runCmd("ip6tables", "-A", KillSwitchChainName, "-j", "DROP")
+
+	// Insert into OUTPUT (idempotent: remove any prior jump first).
+	_ = runCmd("ip6tables", "-D", "OUTPUT", "-j", KillSwitchChainName)
+	if err := runCmd("ip6tables", "-I", "OUTPUT", "1", "-j", KillSwitchChainName); err != nil {
+		log.Printf("[firewall] failed to insert IPv6 kill-switch jump: %v", err)
+	}
+}
+
+// emitBlockAllIptablesV6 creates the ip6tables equivalents of block-all mode.
+// Best-effort, same contract as emitKillSwitchIptablesV6.
+func emitBlockAllIptablesV6() {
+	if !hasIP6tables {
+		log.Printf("[firewall] ip6tables not available; IPv6 egress not blocked in block-all mode (IPv4 still protected)")
+		return
+	}
+
+	if err := runCmd("ip6tables", "-N", KillSwitchChainName); err != nil {
+		_ = runCmd("ip6tables", "-F", KillSwitchChainName)
+	}
+
+	_ = runCmd("ip6tables", "-A", KillSwitchChainName, "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT")
+	_ = runCmd("ip6tables", "-A", KillSwitchChainName, "-o", "lo", "-j", "ACCEPT")
+	_ = runCmd("ip6tables", "-A", KillSwitchChainName, "-j", "DROP")
+
+	_ = runCmd("ip6tables", "-D", "OUTPUT", "-j", KillSwitchChainName)
+	if err := runCmd("ip6tables", "-I", "OUTPUT", "1", "-j", KillSwitchChainName); err != nil {
+		log.Printf("[firewall] failed to insert IPv6 block-all jump: %v", err)
+	}
+}
+
+// removeKillSwitchIptablesV6 removes the ip6tables kill-switch chain.
+// Best-effort: errors are ignored, mirroring the v4 disable.
+func removeKillSwitchIptablesV6() {
+	if !hasIP6tables {
+		return
+	}
+	_ = runCmd("ip6tables", "-D", "OUTPUT", "-j", KillSwitchChainName)
+	_ = runCmd("ip6tables", "-F", KillSwitchChainName)
+	_ = runCmd("ip6tables", "-X", KillSwitchChainName)
 }
 
 // enableKillSwitchNftables creates nftables rules for the kill switch.
@@ -308,6 +377,9 @@ func disableKillSwitchIptables() error {
 	_ = runCmd("iptables", "-F", KillSwitchChainName)
 	_ = runCmd("iptables", "-X", KillSwitchChainName)
 
+	// Also remove the ip6tables equivalents (best-effort).
+	removeKillSwitchIptablesV6()
+
 	return nil
 }
 
@@ -382,6 +454,9 @@ func enableBlockAllIptables() error {
 	if err := runCmd("iptables", "-I", "OUTPUT", "1", "-j", KillSwitchChainName); err != nil {
 		return fmt.Errorf("failed to insert chain: %w", err)
 	}
+
+	// Also block IPv6 egress in block-all mode (best-effort).
+	emitBlockAllIptablesV6()
 
 	return nil
 }
@@ -477,6 +552,11 @@ func checkNftablesRules() bool {
 // =============================================================================
 // COMMAND EXECUTION
 // =============================================================================
+
+// hasIP6tables controls whether the iptables kill-switch path also emits the
+// ip6tables hooks. Declared as a variable so tests can simulate both the
+// ip6tables-present and ip6tables-absent cases without a live binary.
+var hasIP6tables = true
 
 // runCmd executes a command directly (daemon already has root privileges).
 // Declared as a variable so tests can substitute a recorder and assert the
