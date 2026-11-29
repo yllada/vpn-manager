@@ -16,6 +16,17 @@ const (
 	// DNSFirewallChainName is the iptables chain name for DNS strict mode rules.
 	DNSFirewallChainName = "VPN_DNS_PROTECT"
 
+	// dnsNftablesTableName is the nftables table for DNS protection. It is
+	// separate from the kill switch (vpn_killswitch) and IPv6 (vpn_ipv6_protect)
+	// tables so each protection can be enabled/disabled independently.
+	dnsNftablesTableName = "vpn_dns_protect"
+
+	// dnsNftChainDNS / dnsNftChainDoT / dnsNftChainDoH are the per-function
+	// output chains in the DNS protection table.
+	dnsNftChainDNS = "dns"
+	dnsNftChainDoT = "dot"
+	dnsNftChainDoH = "doh"
+
 	// DNSOverTLSPortStr is the DNS-over-TLS port as string.
 	DNSOverTLSPortStr = "853"
 
@@ -49,16 +60,82 @@ type DNSProtectionParams struct {
 // EnableDNSFirewall blocks DNS (port 53) on all interfaces except the VPN interface.
 // This ensures all DNS queries go through the VPN tunnel.
 func EnableDNSFirewall(vpnInterface string) error {
-	// Check if iptables is available
-	if _, err := exec.LookPath("iptables"); err != nil {
-		return fmt.Errorf("iptables not available: %w", err)
+	backend := detectBackend()
+	switch backend {
+	case BackendNftables:
+		if err := emitDNSFirewallNftables(vpnInterface); err != nil {
+			return err
+		}
+	case BackendIptables:
+		// Check if iptables is available
+		if _, err := exec.LookPath("iptables"); err != nil {
+			return fmt.Errorf("iptables not available: %w", err)
+		}
+		if err := emitDNSFirewallIptables(vpnInterface); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("no firewall backend available (need iptables or nftables)")
 	}
 
-	if err := emitDNSFirewallIptables(vpnInterface); err != nil {
-		return err
+	log.Printf("[firewall] DNS firewall enabled (interface: %s, backend: %s)", vpnInterface, backend)
+	return nil
+}
+
+// ensureDNSTableAndChain creates the DNS protection nftables table and a
+// filter output chain named `chain`. Idempotent: an existing chain is flushed
+// before re-population, so a repeated enable cannot stack rules.
+func ensureDNSTableAndChain(chain string) error {
+	// Create table (ignore error - might already exist)
+	_ = runCmd("nft", "add", "table", "inet", dnsNftablesTableName)
+
+	chainCmd := fmt.Sprintf("add chain inet %s %s { type filter hook output priority 0; policy accept; }",
+		dnsNftablesTableName, chain)
+	if err := runCmd("nft", chainCmd); err != nil {
+		// Chain exists - flush it and continue
+		_ = runCmd("nft", "flush", "chain", "inet", dnsNftablesTableName, chain)
+	}
+	return nil
+}
+
+// emitDNSFirewallNftables installs the DNS protection chain on the nftables
+// backend: DNS is allowed on the VPN interface and loopback, dropped
+// everywhere else. Mirrors emitDNSFirewallIptables for hosts without iptables.
+func emitDNSFirewallNftables(vpnInterface string) error {
+	if err := ensureDNSTableAndChain(dnsNftChainDNS); err != nil {
+		return fmt.Errorf("failed to prepare nftables DNS chain: %w", err)
 	}
 
-	log.Printf("[firewall] DNS firewall enabled (interface: %s)", vpnInterface)
+	// Allow DNS through VPN interface
+	if err := runCmd("nft", "add", "rule", "inet", dnsNftablesTableName, dnsNftChainDNS,
+		"oifname", vpnInterface, "udp", "dport", DNSPortStr, "accept"); err != nil {
+		return fmt.Errorf("failed to add VPN DNS UDP accept: %w", err)
+	}
+	if err := runCmd("nft", "add", "rule", "inet", dnsNftablesTableName, dnsNftChainDNS,
+		"oifname", vpnInterface, "tcp", "dport", DNSPortStr, "accept"); err != nil {
+		return fmt.Errorf("failed to add VPN DNS TCP accept: %w", err)
+	}
+
+	// Allow DNS to localhost (systemd-resolved stub)
+	if err := runCmd("nft", "add", "rule", "inet", dnsNftablesTableName, dnsNftChainDNS,
+		"oifname", "lo", "udp", "dport", DNSPortStr, "accept"); err != nil {
+		log.Printf("[firewall] Warning: failed to add localhost DNS UDP accept: %v", err)
+	}
+	if err := runCmd("nft", "add", "rule", "inet", dnsNftablesTableName, dnsNftChainDNS,
+		"oifname", "lo", "tcp", "dport", DNSPortStr, "accept"); err != nil {
+		log.Printf("[firewall] Warning: failed to add localhost DNS TCP accept: %v", err)
+	}
+
+	// Block all other DNS (the catch-all)
+	if err := runCmd("nft", "add", "rule", "inet", dnsNftablesTableName, dnsNftChainDNS,
+		"udp", "dport", DNSPortStr, "drop"); err != nil {
+		return fmt.Errorf("failed to add DNS UDP drop: %w", err)
+	}
+	if err := runCmd("nft", "add", "rule", "inet", dnsNftablesTableName, dnsNftChainDNS,
+		"tcp", "dport", DNSPortStr, "drop"); err != nil {
+		return fmt.Errorf("failed to add DNS TCP drop: %w", err)
+	}
+
 	return nil
 }
 
@@ -108,9 +185,6 @@ func emitDNSFirewallIptables(vpnInterface string) error {
 
 	// De-dup: remove any existing OUTPUT jump before inserting, so a repeated
 	// enable leaves exactly one jump (idempotent). Best-effort — no-op if absent.
-
-	// De-dup: remove any existing OUTPUT jump before inserting, so a repeated
-	// enable leaves exactly one jump (idempotent). Best-effort — no-op if absent.
 	_ = runCmd("iptables", "-D", "OUTPUT", "-j", DNSFirewallChainName)
 
 	// Insert our chain into OUTPUT at position 1 (before other rules)
@@ -124,16 +198,26 @@ func emitDNSFirewallIptables(vpnInterface string) error {
 	return nil
 }
 
-// DisableDNSFirewall removes the DNS firewall rules.
+// DisableDNSFirewall removes the DNS firewall rules on whichever backend is
+// active.
 func DisableDNSFirewall() error {
-	// Remove our chain from OUTPUT
-	_ = runCmd("iptables", "-D", "OUTPUT", "-j", DNSFirewallChainName)
+	backend := detectBackend()
+	switch backend {
+	case BackendNftables:
+		// Delete the entire DNS protection table (all three chains)
+		_ = runCmd("nft", "delete", "table", "inet", dnsNftablesTableName)
+	case BackendIptables:
+		// Remove our chain from OUTPUT
+		_ = runCmd("iptables", "-D", "OUTPUT", "-j", DNSFirewallChainName)
 
-	// Flush and delete our chain
-	_ = runCmd("iptables", "-F", DNSFirewallChainName)
-	_ = runCmd("iptables", "-X", DNSFirewallChainName)
+		// Flush and delete our chain
+		_ = runCmd("iptables", "-F", DNSFirewallChainName)
+		_ = runCmd("iptables", "-X", DNSFirewallChainName)
+	default:
+		log.Printf("[firewall] Warning: no firewall backend available, nothing to disable")
+	}
 
-	log.Printf("[firewall] DNS firewall disabled")
+	log.Printf("[firewall] DNS firewall disabled (backend: %s)", backend)
 	return nil
 }
 
@@ -141,33 +225,58 @@ func DisableDNSFirewall() error {
 // DNS-OVER-TLS BLOCKING
 // =============================================================================
 
-// BlockDNSOverTLS blocks DNS-over-TLS (port 853) using iptables.
+// BlockDNSOverTLS blocks DNS-over-TLS (port 853) using the active backend.
 func BlockDNSOverTLS() error {
-	cmds := [][]string{
-		{"iptables", "-A", "OUTPUT", "-p", "tcp", "--dport", DNSOverTLSPortStr, "-j", "DROP"},
-		{"iptables", "-A", "OUTPUT", "-p", "udp", "--dport", DNSOverTLSPortStr, "-j", "DROP"},
+	backend := detectBackend()
+	switch backend {
+	case BackendNftables:
+		if err := ensureDNSTableAndChain(dnsNftChainDoT); err != nil {
+			return fmt.Errorf("failed to prepare nftables DoT chain: %w", err)
+		}
+		if err := runCmd("nft", "add", "rule", "inet", dnsNftablesTableName, dnsNftChainDoT,
+			"tcp", "dport", DNSOverTLSPortStr, "drop"); err != nil {
+			return fmt.Errorf("failed to add DoT TCP drop: %w", err)
+		}
+		if err := runCmd("nft", "add", "rule", "inet", dnsNftablesTableName, dnsNftChainDoT,
+			"udp", "dport", DNSOverTLSPortStr, "drop"); err != nil {
+			return fmt.Errorf("failed to add DoT UDP drop: %w", err)
+		}
+	case BackendIptables:
+		cmds := [][]string{
+			{"iptables", "-A", "OUTPUT", "-p", "tcp", "--dport", DNSOverTLSPortStr, "-j", "DROP"},
+			{"iptables", "-A", "OUTPUT", "-p", "udp", "--dport", DNSOverTLSPortStr, "-j", "DROP"},
+		}
+		for _, args := range cmds {
+			_ = runCmd(args[0], args[1:]...) // Ignore errors - rule might already exist
+		}
+	default:
+		return fmt.Errorf("no firewall backend available (need iptables or nftables)")
 	}
 
-	for _, args := range cmds {
-		_ = runCmd(args[0], args[1:]...) // Ignore errors - rule might already exist
-	}
-
-	log.Printf("[firewall] DNS-over-TLS (port 853) blocked")
+	log.Printf("[firewall] DNS-over-TLS (port 853) blocked (backend: %s)", backend)
 	return nil
 }
 
-// UnblockDNSOverTLS removes DNS-over-TLS blocking rules.
+// UnblockDNSOverTLS removes DNS-over-TLS blocking rules on the active backend.
 func UnblockDNSOverTLS() error {
-	cmds := [][]string{
-		{"iptables", "-D", "OUTPUT", "-p", "tcp", "--dport", DNSOverTLSPortStr, "-j", "DROP"},
-		{"iptables", "-D", "OUTPUT", "-p", "udp", "--dport", DNSOverTLSPortStr, "-j", "DROP"},
+	backend := detectBackend()
+	switch backend {
+	case BackendNftables:
+		for _, proto := range []string{"tcp", "udp"} {
+			_ = runCmd("nft", "delete", "rule", "inet", dnsNftablesTableName, dnsNftChainDoT,
+				proto, "dport", DNSOverTLSPortStr, "drop") // Ignore errors - rule might not exist
+		}
+	case BackendIptables:
+		cmds := [][]string{
+			{"iptables", "-D", "OUTPUT", "-p", "tcp", "--dport", DNSOverTLSPortStr, "-j", "DROP"},
+			{"iptables", "-D", "OUTPUT", "-p", "udp", "--dport", DNSOverTLSPortStr, "-j", "DROP"},
+		}
+		for _, args := range cmds {
+			_ = runCmd(args[0], args[1:]...) // Ignore errors
+		}
 	}
 
-	for _, args := range cmds {
-		_ = runCmd(args[0], args[1:]...) // Ignore errors
-	}
-
-	log.Printf("[firewall] DNS-over-TLS blocking removed")
+	log.Printf("[firewall] DNS-over-TLS blocking removed (backend: %s)", backend)
 	return nil
 }
 
@@ -175,33 +284,60 @@ func UnblockDNSOverTLS() error {
 // using iptables. Unlike DoT (a single port), DoH rides on normal HTTPS, so the
 // rules target specific destination IPs to avoid dropping all web traffic.
 func BlockDNSOverHTTPS() error {
-	cmds := make([][]string, 0, len(doHProviderIPs)*2)
-	for _, ip := range doHProviderIPs {
-		cmds = append(cmds,
-			[]string{"iptables", "-A", "OUTPUT", "-d", ip, "-p", "tcp", "--dport", DNSOverHTTPSPortStr, "-j", "DROP"},
-			[]string{"iptables", "-A", "OUTPUT", "-d", ip, "-p", "udp", "--dport", DNSOverHTTPSPortStr, "-j", "DROP"},
-		)
+	backend := detectBackend()
+	switch backend {
+	case BackendNftables:
+		if err := ensureDNSTableAndChain(dnsNftChainDoH); err != nil {
+			return fmt.Errorf("failed to prepare nftables DoH chain: %w", err)
+		}
+		for _, ip := range doHProviderIPs {
+			for _, proto := range []string{"tcp", "udp"} {
+				_ = runCmd("nft", "add", "rule", "inet", dnsNftablesTableName, dnsNftChainDoH,
+					"ip", "daddr", ip, proto, "dport", DNSOverHTTPSPortStr, "drop")
+			}
+		}
+	case BackendIptables:
+		cmds := make([][]string, 0, len(doHProviderIPs)*2)
+		for _, ip := range doHProviderIPs {
+			cmds = append(cmds,
+				[]string{"iptables", "-A", "OUTPUT", "-d", ip, "-p", "tcp", "--dport", DNSOverHTTPSPortStr, "-j", "DROP"},
+				[]string{"iptables", "-A", "OUTPUT", "-d", ip, "-p", "udp", "--dport", DNSOverHTTPSPortStr, "-j", "DROP"},
+			)
+		}
+		for _, args := range cmds {
+			_ = runCmd(args[0], args[1:]...) // Ignore errors - rule might already exist
+		}
+	default:
+		return fmt.Errorf("no firewall backend available (need iptables or nftables)")
 	}
-	for _, args := range cmds {
-		_ = runCmd(args[0], args[1:]...) // Ignore errors - rule might already exist
-	}
-	log.Printf("[firewall] DNS-over-HTTPS blocked for %d known providers", len(doHProviderIPs))
+	log.Printf("[firewall] DNS-over-HTTPS blocked for %d known providers (backend: %s)", len(doHProviderIPs), backend)
 	return nil
 }
 
 // UnblockDNSOverHTTPS removes the DNS-over-HTTPS blocking rules.
 func UnblockDNSOverHTTPS() error {
-	cmds := make([][]string, 0, len(doHProviderIPs)*2)
-	for _, ip := range doHProviderIPs {
-		cmds = append(cmds,
-			[]string{"iptables", "-D", "OUTPUT", "-d", ip, "-p", "tcp", "--dport", DNSOverHTTPSPortStr, "-j", "DROP"},
-			[]string{"iptables", "-D", "OUTPUT", "-d", ip, "-p", "udp", "--dport", DNSOverHTTPSPortStr, "-j", "DROP"},
-		)
+	backend := detectBackend()
+	switch backend {
+	case BackendNftables:
+		for _, ip := range doHProviderIPs {
+			for _, proto := range []string{"tcp", "udp"} {
+				_ = runCmd("nft", "delete", "rule", "inet", dnsNftablesTableName, dnsNftChainDoH,
+					"ip", "daddr", ip, proto, "dport", DNSOverHTTPSPortStr, "drop")
+			}
+		}
+	case BackendIptables:
+		cmds := make([][]string, 0, len(doHProviderIPs)*2)
+		for _, ip := range doHProviderIPs {
+			cmds = append(cmds,
+				[]string{"iptables", "-D", "OUTPUT", "-d", ip, "-p", "tcp", "--dport", DNSOverHTTPSPortStr, "-j", "DROP"},
+				[]string{"iptables", "-D", "OUTPUT", "-d", ip, "-p", "udp", "--dport", DNSOverHTTPSPortStr, "-j", "DROP"},
+			)
+		}
+		for _, args := range cmds {
+			_ = runCmd(args[0], args[1:]...) // Ignore errors
+		}
 	}
-	for _, args := range cmds {
-		_ = runCmd(args[0], args[1:]...) // Ignore errors
-	}
-	log.Printf("[firewall] DNS-over-HTTPS blocking removed")
+	log.Printf("[firewall] DNS-over-HTTPS blocking removed (backend: %s)", backend)
 	return nil
 }
 
@@ -209,12 +345,41 @@ func UnblockDNSOverHTTPS() error {
 // DNS FIREWALL STATUS
 // =============================================================================
 
-// IsDNSFirewallActive checks if DNS firewall rules are present.
+// IsDNSFirewallActive checks if DNS firewall rules are present on the active
+// backend.
 func IsDNSFirewallActive() bool {
-	cmd := exec.Command("iptables", "-L", "OUTPUT", "-n")
-	output, err := cmd.Output()
-	if err != nil {
+	backend := detectBackend()
+	switch backend {
+	case BackendNftables:
+		output, err := nftListTable(dnsNftablesTableName)
+		if err != nil {
+			return false
+		}
+		return strings.Contains(output, dnsNftChainDNS)
+	case BackendIptables:
+		cmd := exec.Command("iptables", "-L", "OUTPUT", "-n")
+		output, err := cmd.Output()
+		if err != nil {
+			return false
+		}
+		return strings.Contains(string(output), DNSFirewallChainName)
+	default:
 		return false
 	}
-	return strings.Contains(string(output), DNSFirewallChainName)
+}
+
+// =============================================================================
+// BACKEND SEAMS (tests pin the backend regardless of host binaries)
+// =============================================================================
+
+// detectBackend is a seam over DetectBackend for the DNS protection functions,
+// so tests can force the nftables path on hosts without nft (or vice versa).
+var detectBackend = DetectBackend
+
+// nftListTable is a seam over `nft list table` used by IsDNSFirewallActive on
+// the nftables backend; tests stub it to assert the active check without nft.
+var nftListTable = func(table string) (string, error) {
+	cmd := exec.Command("nft", "list", "table", "inet", table)
+	output, err := cmd.Output()
+	return string(output), err
 }
