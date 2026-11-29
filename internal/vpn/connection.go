@@ -505,6 +505,40 @@ func (m *Manager) runNMConnection(conn *Connection, username, password string) {
 	}
 }
 
+// daemonStatusErrorThreshold is the number of consecutive daemon status errors
+// that force the GUI to mark a connection disconnected. Below this, a dead or
+// wedged daemon must not leave the UI "connected" indefinitely; at or above it,
+// the monitor drops the connection and emits EventConnectionClosed, matching the
+// daemon-side dead-process path.
+const daemonStatusErrorThreshold = 5
+
+// monitorTickInterval is how often monitorDaemonConnection polls the daemon for
+// status. Declared as a var so tests can shrink it for fast, deterministic runs.
+var monitorTickInterval = 2 * time.Second
+
+// daemonStatus is a seam over the daemon openvpn.status call made by
+// monitorDaemonConnection. Production returns the live status; tests stub it to
+// drive the desync guard without a daemon.
+var daemonStatus = func(profileID string) (*daemon.OpenVPNStatusResult, error) {
+	c := &daemon.OpenVPNClient{}
+	return c.Status(profileID)
+}
+
+// desyncCounter tracks consecutive daemon-status errors for a single connection
+// monitor. fail() returns true when the threshold is reached; ok() resets it.
+type desyncCounter struct {
+	n int
+}
+
+func (d *desyncCounter) fail() bool {
+	d.n++
+	return d.n >= daemonStatusErrorThreshold
+}
+
+func (d *desyncCounter) ok() {
+	d.n = 0
+}
+
 // runConnection executes the VPN connection via the daemon.
 // The daemon handles all privileged operations (no pkexec needed).
 func (m *Manager) runConnection(conn *Connection, username string, password string) {
@@ -546,12 +580,12 @@ func (m *Manager) runConnection(conn *Connection, username string, password stri
 
 // monitorDaemonConnection monitors an OpenVPN connection managed by the daemon.
 func (m *Manager) monitorDaemonConnection(conn *Connection) {
-	client := &daemon.OpenVPNClient{}
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(monitorTickInterval)
 	defer ticker.Stop()
 
 	profileID := conn.Profile.ID
 	wasConnected := false
+	desync := &desyncCounter{}
 
 	for {
 		select {
@@ -560,11 +594,18 @@ func (m *Manager) monitorDaemonConnection(conn *Connection) {
 			return
 
 		case <-ticker.C:
-			status, err := client.Status(profileID)
+			status, err := daemonStatus(profileID)
 			if err != nil {
 				logger.LogDebug("vpn", "Error getting daemon status: %v", err)
+				// A wedged/dead daemon must not leave the UI "connected" forever.
+				// After N consecutive status errors, treat it as a real disconnect.
+				if desync.fail() {
+					m.handleDesync(conn, fmt.Errorf("daemon status unavailable %d times in a row; assuming disconnected: %v", desync.n, err))
+					return
+				}
 				continue
 			}
+			desync.ok()
 
 			conn.mu.Lock()
 			switch status.Status {
@@ -634,6 +675,29 @@ func (m *Manager) monitorDaemonConnection(conn *Connection) {
 			conn.mu.Unlock()
 		}
 	}
+}
+
+// handleDesync marks a daemon-monitored connection as disconnected after the
+// daemon-status poll kept failing (dead/wedged daemon). It mirrors the
+// "disconnected" path of monitorDaemonConnection: set the status, emit
+// EventConnectionClosed and drop the record from the registry so the UI no
+// longer shows a tunnel that the daemon can no longer confirm.
+func (m *Manager) handleDesync(conn *Connection, err error) {
+	logger.LogWarn("vpn", "Daemon desync: assuming %s disconnected: %v", conn.Profile.Name, err)
+
+	conn.mu.Lock()
+	conn.Status = StatusDisconnected
+	conn.LastError = err.Error()
+	profileID := conn.Profile.ID
+	conn.mu.Unlock()
+
+	eventbus.Emit(eventbus.EventConnectionClosed, "Manager", eventbus.ConnectionEventData{
+		ProfileID: profileID,
+	})
+
+	m.mu.Lock()
+	delete(m.connections, profileID)
+	m.mu.Unlock()
 }
 
 // handleConnectionError handles connection errors
