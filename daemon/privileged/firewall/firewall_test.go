@@ -2,6 +2,7 @@
 package firewall
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -327,27 +328,39 @@ func TestIsDNSFirewallActive(t *testing.T) {
 // LAN GATEWAY TESTS
 // =============================================================================
 
-func TestIsValidInterfaceName(t *testing.T) {
+// TestValidateInterfaceName pins the shared validator the LAN gateway boundary
+// now relies on (issue #61). The local isValidInterfaceName helper is gone; the
+// shared validate.InterfaceName is the single source of truth.
+func TestValidateInterfaceName(t *testing.T) {
 	tests := []struct {
 		name  string
 		input string
-		want  bool
+		want  error // nil = accepted
 	}{
-		{"valid lowercase", "eth0", true},
-		{"valid with numbers", "wlp1s0", true},
-		{"valid with underscore", "my_iface", true},
-		{"valid with hyphen", "my-iface", true},
-		{"empty", "", false},
-		{"too long", "interface_name_too_long", false},
-		{"invalid char space", "eth 0", false},
-		{"invalid char special", "eth0!", false},
-		{"invalid char dot", "eth.0", false},
+		{"valid lowercase", "eth0", nil},
+		{"valid with numbers", "wlp1s0", nil},
+		{"valid with underscore", "my_iface", nil},
+		{"valid with hyphen", "my-iface", nil},
+		{"empty", "", validate.ErrInvalidInterface},
+		{"too long", "interface_name_too_long", validate.ErrInvalidInterface},
+		{"invalid char space", "eth 0", validate.ErrInvalidInterface},
+		{"invalid char special", "eth0!", validate.ErrInvalidInterface},
+		{"invalid char dot", "eth.0", validate.ErrInvalidInterface},
+		{"leading dash (flag injection)", "-o", validate.ErrLeadingDash},
+		{"leading dash interface", "-eth0", validate.ErrLeadingDash},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := isValidInterfaceName(tt.input); got != tt.want {
-				t.Errorf("isValidInterfaceName(%q) = %v, want %v", tt.input, got, tt.want)
+			err := validate.InterfaceName(tt.input)
+			if tt.want == nil {
+				if err != nil {
+					t.Errorf("validate.InterfaceName(%q) = %v, want nil", tt.input, err)
+				}
+				return
+			}
+			if !errors.Is(err, tt.want) {
+				t.Errorf("validate.InterfaceName(%q) = %v, want %v", tt.input, err, tt.want)
 			}
 		})
 	}
