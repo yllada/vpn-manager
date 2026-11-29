@@ -487,10 +487,13 @@ func (mw *MainWindow) setupActions() {
 	})
 	mw.app.app.AddAction(aboutAction)
 
-	// Quit action (Ctrl+Q)
+	// Quit action (Ctrl+Q). Converge to the single exit path: quitFromMainThread
+	// runs the graceful teardown (disconnect ALL connections, restore DNS/IPv6,
+	// force-release the kill switch) then quits GTK, so cleanup completes
+	// before the process exits.
 	quitAction := gio.NewSimpleAction("quit", nil)
 	quitAction.ConnectActivate(func(_ *glib.Variant) {
-		mw.app.Quit()
+		mw.app.QuitFromMainThread()
 	})
 	mw.app.app.AddAction(quitAction)
 	mw.app.app.SetAccelsForAction("app.quit", []string{"<Control>q"})

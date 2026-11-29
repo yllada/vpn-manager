@@ -19,7 +19,6 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -89,12 +88,8 @@ func main() {
 	}
 	defer func() { _ = logger.CloseLogger() }()
 
-	// Setup graceful shutdown context
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	// Handle shutdown signals (SIGINT, SIGTERM)
-	setupSignalHandler(cancel)
+	setupSignalHandler()
 
 	// Handle kill switch systemd service commands (these run as root, no GUI needed)
 	if *recoverKillSwitch {
@@ -112,7 +107,6 @@ func main() {
 	}
 
 	// Start the GTK application
-	_ = ctx // ctx available for future use
 	logger.LogInfo("Starting %s v%s", config.AppName, appVersion)
 	application, err := ui.NewApplication(config.AppID, appVersion, *startMinimized)
 	if err != nil {
@@ -150,15 +144,25 @@ func printHelp() {
 }
 
 // setupSignalHandler configures graceful shutdown on SIGINT/SIGTERM.
-// When a signal is received, it cancels the context to allow cleanup.
-func setupSignalHandler(cancel context.CancelFunc) {
+//
+// On a signal it posts the teardown onto the GTK main thread via
+// Application.QuitFromMainThread (glib.IdleAdd). That runs the ShutdownManager
+// hooks — disconnect all VPNs incl. WireGuard/Tailscale, restore DNS/IPv6,
+// force-release the kill switch — then gtk.App.Quit, so the GTK loop ends and
+// main() returns cleanly with teardown already complete. Running GTK from a
+// non-main goroutine would deadlock, and an async shutdown would be killed by
+// main's os.Exit, so everything is serialized on the GTK thread and idempotent
+// (Shutdown is sync.Once-guarded) — safe if the tray or Ctrl+Q also fired.
+func setupSignalHandler() {
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 
 	resilience.SafeGoWithName("signal-handler", func() {
 		sig := <-sigChan
 		logger.LogInfo("Received signal %v, initiating graceful shutdown...", sig)
-		cancel()
+		if app := ui.CurrentApplication(); app != nil {
+			app.QuitFromMainThread()
+		}
 	})
 }
 

@@ -202,6 +202,24 @@ func (m *Manager) Disconnect(profileID string) error {
 	return daemonErr
 }
 
+// drainWG tears down a WireGuard interface through the daemon. Best-effort on
+// shutdown: when the daemon is absent the interface is left as-is and the
+// caller logs rather than failing the whole shutdown.
+var drainWG = func(iface string) error {
+	if !daemon.IsDaemonAvailable() {
+		return fmt.Errorf("daemon not available")
+	}
+	return (&daemon.WireGuardClient{}).Disconnect(iface)
+}
+
+// drainTS stops Tailscale through the daemon. Best-effort, same contract as drainWG.
+var drainTS = func() error {
+	if !daemon.IsDaemonAvailable() {
+		return fmt.Errorf("daemon not available")
+	}
+	return (&daemon.TailscaleClient{}).Down()
+}
+
 // DisconnectAll disconnects all active VPN connections.
 // Used during graceful shutdown.
 func (m *Manager) DisconnectAll() error {
@@ -210,16 +228,41 @@ func (m *Manager) DisconnectAll() error {
 	for id := range m.connections {
 		profileIDs = append(profileIDs, id)
 	}
+	// Snapshot non-OpenVPN entries (WireGuard/Tailscale) registered via the
+	// cross-protocol registry. They never flow through m.connections, so the
+	// loop below would not see them; without draining them the VPNs stay up
+	// after the app exits.
+	others := make([]ActiveConnection, 0, len(m.otherConns))
+	for _, c := range m.otherConns {
+		others = append(others, c)
+	}
 	m.mu.Unlock()
 
-	var errors errors.ErrorList
+	var errs errors.ErrorList
 	for _, id := range profileIDs {
 		if err := m.Disconnect(id); err != nil {
-			errors.Add(err)
+			errs.Add(err)
 		}
 	}
 
-	return errors.Combined()
+	for _, c := range others {
+		var err error
+		switch c.Protocol {
+		case vpntypes.ProtocolWireGuard:
+			err = drainWG(c.Iface)
+		case vpntypes.ProtocolTailscale:
+			err = drainTS()
+		default:
+			continue
+		}
+		if err != nil {
+			logger.LogWarn("vpn", "failed to drain %s connection %s: %v", c.Protocol, c.ID, err)
+			errs.Add(err)
+		}
+		m.UnregisterConnection(c.ID)
+	}
+
+	return errs.Combined()
 }
 
 // AdoptRunningConnections reconciles the GUI's connection registry with VPNs the
