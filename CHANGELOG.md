@@ -5,6 +5,39 @@ All notable changes to VPN Manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.0] - 2026-11-29
+### Added
+- **Arch Linux support.** VPN Manager now ships first-class support for Arch: an AUR `PKGBUILD` that compiles the GUI and daemon against the host's own GTK4/libadwaita (no ABI drift from a prebuilt binary), a `curl | bash` one-liner installer, and an Arch-native release tarball built on `archlinux:latest`. The one-liner and the installer both work on any GTK4 distro.
+- **One-liner installer.** `curl -fsSL https://raw.githubusercontent.com/yllada/vpn-manager/main/scripts/install.sh | bash` resolves the latest release, verifies the sha256, extracts the tarball, and runs the bundled installer (GUI, daemon, systemd unit, desktop entry, socket group, daemon enable + restart).
+
+### Fixed
+- **WireGuard disconnect now validates the interface name at the IPC boundary.** A malicious or malformed `interface_name` could no longer reach the privileged `ip link delete` path; names are validated (1–15 chars, no leading dash) before any privileged action.
+- **iptables kill switch, DNS firewall and IPv6 hooks are now idempotent.** Enabling twice leaves exactly one jump in the hook chain; disabling after any number of enables removes all of them.
+- **Graceful shutdown actually runs.** SIGINT/SIGTERM on the GUI trigger the shutdown manager's hooks, the tray exit path tears down all active connections (not just the managed map), and the kill switch is force-disabled on full app exit.
+- **Kill switch now blocks IPv6 on iptables-only hosts.** With no `nft`, IPv6 egress is no longer left open while the kill switch is enabled (best-effort `ip6tables` emission when available).
+- **DoT/DoH DNS blocking works on nftables-only systems (issue #60).** A dedicated `inet vpn_dns_protect` table with `dns`/`dot`/`doh` chains emits the real firewall rules, so encrypted-DNS blocking is no longer silently inert where `nft` is the only backend.
+- **Leading-dash LAN gateway interface names are rejected (issue #61).** `isValidInterfaceName` no longer accepts a leading dash, closing the argument-injection vector in `EnableLANGateway`.
+- **OpenVPN 2.7 DCO connection detection via the kernel `tun` IP.** Connections using the DCO kernel module are now detected by reading the tun device's IP rather than relying on a userspace process that no longer exists.
+
+## [2.6.0] - 2026-11-08
+### Added
+- **Multi-protocol hero status page.** A single at-a-glance status screen that spans the configured protocols instead of one card per connection.
+
+### Fixed
+- **Codec closes without blocking on an in-flight read** (audit S10).
+- **APT repository GPG trust root pinned to the signing key** (audit S9).
+- **Release artifacts (deb/rpm/tarball) are GPG-signed** (audit S8).
+- **Profile import scans for dangerous directives** (audit S7).
+- **Tailscale operator grants bound to the root caller** (audit S6).
+- **Keyring fails closed and writes atomically** (audit S5).
+- **`block_doh` enforced with real firewall rules** (audit S3).
+- **IPv6 mode validated against an allow-list** (audit S4).
+- **Kill switch rejects non-canonical LAN ranges** (audit S2).
+
+### Changed
+- **CI parallelizes lint/test/build and fixes the build-cache key** (the previous SHA made it always cold).
+- Dropped the embedded Box selector (staticcheck QF1008).
+
 ## [2.5.0] - 2026-10-28
 ### Added
 - **Live traffic graph on connected OpenVPN profiles.** While a profile is connected, the expanded row now shows a real-time RX/TX sparkline in the style of the macOS OpenVPN client: current download rate overlaid at the top-right, ↓/↑ chips below, and the line scrolling as new samples arrive (500 ms cadence, 30 s window). The static Uptime/Latency/Traffic/Profile Info rows return when the connection drops.
