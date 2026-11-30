@@ -231,10 +231,13 @@ jobs:
           
           echo "🔨 Building vpn-managerd daemon..."
           
-          # Build daemon
+          # Build daemon (inject version so it is not reported as 'dev')
           CGO_ENABLED=1 go build \
             -trimpath \
-            -ldflags="-s -w" \
+            -ldflags="-s -w \
+              -X main.Version=${VERSION} \
+              -X main.GitCommit=${COMMIT_SHA} \
+              -X main.BuildTime=${BUILD_TIME}" \
             -o "vpn-managerd" \
             ./cmd/vpn-managerd
           
@@ -398,7 +401,12 @@ jobs:
               -X main.buildTime=${BUILD_TIME} \
               -X main.commitSHA=${COMMIT_SHA}" \
             -o ${APP_NAME} ./cmd/vpn-manager
-          go build -trimpath -ldflags="-s -w" -o vpn-managerd ./cmd/vpn-managerd
+          go build -trimpath \
+            -ldflags="-s -w \
+              -X main.Version=${VERSION} \
+              -X main.GitCommit=${COMMIT_SHA} \
+              -X main.BuildTime=${BUILD_TIME}" \
+            -o vpn-managerd ./cmd/vpn-managerd
           file ${APP_NAME} vpn-managerd
 
       - name: Create tarball
