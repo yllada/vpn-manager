@@ -33,8 +33,6 @@ concurrency:
 
 env:
   APP_NAME: 'vpn-manager'
-  # Cache keys for reproducibility
-  APT_CACHE_VERSION: 'v2'
 
 # Minimal permissions at workflow level - jobs override as needed
 permissions:
@@ -166,20 +164,23 @@ jobs:
             go.sum
             go.mod
 
-      - name: Cache APT packages
-        uses: awalsh128/cache-apt-pkgs-action@v1.6.3
-        with:
-          packages: >-
-            libgtk-4-dev
-            libadwaita-1-dev
-            libayatana-appindicator3-dev
-            libgirepository1.0-dev
-            pkg-config
-            gcc
-            dpkg-dev
-            rpm
+      # Explicit install (not cache-apt-pkgs-action): a transient 404 from a
+      # mirror poisons that action's installed-state cache under its key, so
+      # every later rerun hits the empty cache and skips the install entirely.
+      # apt-get always resolves the current pool and can't self-poison.
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libayatana-appindicator3-dev \
+            libgirepository1.0-dev \
+            pkg-config \
+            gcc \
+            dpkg-dev \
+            rpm \
             desktop-file-utils
-          version: ${{ env.APT_CACHE_VERSION }}
 
       - name: Download and verify Go dependencies
         run: |
