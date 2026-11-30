@@ -41,9 +41,11 @@ type LANGatewayParams struct {
 // EnableLANGateway configures iptables, NAT, and policy routing to allow
 // LAN devices to use this machine as a gateway for Tailscale exit node traffic.
 func EnableLANGateway(params LANGatewayParams) error {
-	// Validate inputs (security: prevent shell injection)
-	if !isValidInterfaceName(params.WiFiInterface) {
-		return fmt.Errorf("invalid WiFi interface name: %s", params.WiFiInterface)
+	// Validate inputs (security: prevent shell injection). The shared validator
+	// fails closed on leading dashes, which iptables would otherwise parse as
+	// flags (issue #61).
+	if err := validate.InterfaceName(params.WiFiInterface); err != nil {
+		return fmt.Errorf("wifi_interface: %w", err)
 	}
 	if err := validate.CIDRLanNetwork(params.LANNetwork); err != nil {
 		return fmt.Errorf("lan_network: %w", err)
@@ -98,8 +100,8 @@ func EnableLANGateway(params LANGatewayParams) error {
 // DisableLANGateway removes all iptables and routing rules for LAN gateway.
 func DisableLANGateway(params LANGatewayParams) error {
 	// Validate inputs
-	if !isValidInterfaceName(params.WiFiInterface) {
-		return fmt.Errorf("invalid WiFi interface name: %s", params.WiFiInterface)
+	if err := validate.InterfaceName(params.WiFiInterface); err != nil {
+		return fmt.Errorf("wifi_interface: %w", err)
 	}
 	if err := validate.CIDRLanNetwork(params.LANNetwork); err != nil {
 		return fmt.Errorf("lan_network: %w", err)
@@ -130,9 +132,10 @@ func DetectLANGatewayConfig() (*LANGatewayParams, error) {
 		return nil, fmt.Errorf("failed to detect WiFi interface: %w", err)
 	}
 
-	// Validate interface name
-	if !isValidInterfaceName(wifiIface) {
-		return nil, fmt.Errorf("detected interface name contains invalid characters: %s", wifiIface)
+	// Validate interface name (detected values come from `ip route`, but keep the
+	// shared validator at the boundary too)
+	if err := validate.InterfaceName(wifiIface); err != nil {
+		return nil, fmt.Errorf("detected interface name rejected: %w", err)
 	}
 
 	// Detect LAN network from interface
@@ -217,21 +220,3 @@ func IsLANGatewayActive() bool {
 // =============================================================================
 // VALIDATION HELPERS
 // =============================================================================
-
-// isValidInterfaceName validates network interface names.
-func isValidInterfaceName(name string) bool {
-	if name == "" || len(name) > 15 {
-		return false
-	}
-	for _, c := range name {
-		isLower := c >= 'a' && c <= 'z'
-		isUpper := c >= 'A' && c <= 'Z'
-		isDigit := c >= '0' && c <= '9'
-		isValid := isLower || isUpper || isDigit || c == '_' || c == '-'
-		if !isValid {
-			return false
-		}
-	}
-	return true
-}
-

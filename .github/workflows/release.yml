@@ -152,7 +152,7 @@ jobs:
       - name: Define artifact names
         id: names
         run: |
-          echo "artifact_name=release-${{ env.VERSION }}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=release-${{ env.VERSION }}-ubuntu" >> "$GITHUB_OUTPUT"
           echo "tarball=${{ env.APP_NAME }}-${{ env.VERSION }}-linux-amd64.tar.gz" >> "$GITHUB_OUTPUT"
           echo "deb=${{ env.APP_NAME }}_${{ env.VERSION }}_amd64.deb" >> "$GITHUB_OUTPUT"
           echo "rpm=${{ env.APP_NAME }}-${{ env.VERSION }}-1.x86_64.rpm" >> "$GITHUB_OUTPUT"
@@ -261,49 +261,8 @@ jobs:
           mkdir -p "dist/${TARBALL_DIR}/systemd"
           cp build/systemd/vpn-managerd.service "dist/${TARBALL_DIR}/systemd/"
           
-          # Create install script
-          cat > "dist/${TARBALL_DIR}/install.sh" << 'INSTALL_EOF'
-          #!/bin/bash
-          set -euo pipefail
-          
-          echo "🚀 Installing VPN Manager..."
-          
-          # Check for root/sudo
-          if [[ $EUID -ne 0 ]]; then
-            SUDO="sudo"
-          else
-            SUDO=""
-          fi
-          
-          # Install main binary
-          $SUDO install -Dm755 vpn-manager /usr/local/bin/vpn-manager
-          
-          # Install daemon binary
-          $SUDO install -Dm755 vpn-managerd /usr/bin/vpn-managerd
-          
-          # Install systemd service
-          $SUDO install -Dm644 systemd/vpn-managerd.service /etc/systemd/system/vpn-managerd.service
-          
-          # Install desktop file
-          if [[ -f assets/vpn-manager.desktop ]]; then
-            $SUDO install -Dm644 assets/vpn-manager.desktop /usr/share/applications/vpn-manager.desktop
-          fi
-          
-          # Install icons
-          if [[ -d assets/icons ]]; then
-            $SUDO cp -r assets/icons/* /usr/share/icons/ 2>/dev/null || true
-            $SUDO gtk-update-icon-cache /usr/share/icons/hicolor 2>/dev/null || true
-          fi
-          
-          # Enable and start daemon
-          $SUDO systemctl daemon-reload
-          $SUDO systemctl enable vpn-managerd
-          $SUDO systemctl start vpn-managerd
-          
-          echo "✅ VPN Manager installed successfully!"
-          echo "   The vpn-managerd daemon has been enabled and started."
-          echo "   Run: vpn-manager"
-          INSTALL_EOF
+          # Install script (canonical, kept in the repo)
+          cp build/install.sh "dist/${TARBALL_DIR}/install.sh"
           chmod +x "dist/${TARBALL_DIR}/install.sh"
           
           # Create tarball
@@ -393,13 +352,87 @@ jobs:
           if-no-files-found: error
 
   # =============================================================================
+  # Build Release Artifacts for Arch (native GTK4, no ABI drift)
+  # =============================================================================
+  # The GUI is CGO-linked against system GTK4. A binary built on Ubuntu does not
+  # guarantee to run on Arch, so this job rebuilds on Arch itself and ships a
+  # dedicated tarball (vpn-manager-VERSION-linux-amd64-arch.tar.gz) that users
+  # install with ./install.sh.
+  build-arch:
+    name: Build Release (Arch)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    # Arch builds are slower than the Ubuntu job (pacman + cold CGO).
+    timeout-minutes: 45
+    needs: validate
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      APP_NAME: 'vpn-manager'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm \
+            base-devel git go gtk4 libadwaita libgirepository
+
+      - name: Show environment
+        run: |
+          echo "Go: $(go version)"
+          echo "GTK4: $(pkg-config --modversion gtk4)"
+
+      - name: Build binaries
+        env:
+          GOFLAGS: "-buildvcs=false"
+          CGO_ENABLED: 1
+        run: |
+          BUILD_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          COMMIT_SHA="${GITHUB_SHA:0:8}"
+          go build -trimpath \
+            -ldflags="-s -w \
+              -X main.appVersion=${VERSION} \
+              -X main.buildTime=${BUILD_TIME} \
+              -X main.commitSHA=${COMMIT_SHA}" \
+            -o ${APP_NAME} ./cmd/vpn-manager
+          go build -trimpath -ldflags="-s -w" -o vpn-managerd ./cmd/vpn-managerd
+          file ${APP_NAME} vpn-managerd
+
+      - name: Create tarball
+        run: |
+          TARBALL_DIR="${APP_NAME}-${VERSION}"
+          mkdir -p "dist/${TARBALL_DIR}/systemd"
+          cp ${APP_NAME} vpn-managerd "dist/${TARBALL_DIR}/"
+          cp README.md LICENSE "dist/${TARBALL_DIR}/" 2>/dev/null || true
+          cp -r assets "dist/${TARBALL_DIR}/" 2>/dev/null || true
+          cp build/systemd/vpn-managerd.service "dist/${TARBALL_DIR}/systemd/"
+          cp build/install.sh "dist/${TARBALL_DIR}/install.sh"
+          chmod +x "dist/${TARBALL_DIR}/install.sh"
+          cd dist
+          tar -czvf "${APP_NAME}-${VERSION}-linux-amd64-arch.tar.gz" "${TARBALL_DIR}"
+          sha256sum "${APP_NAME}-${VERSION}-linux-amd64-arch.tar.gz" > checksums-arch-sha256.txt
+          echo "Arch tarball ready"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ env.VERSION }}-arch
+          path: |
+            dist/*.tar.gz
+            dist/checksums-arch-sha256.txt
+          retention-days: 30
+          if-no-files-found: error
+
+  # =============================================================================
   # Create GitHub Release with Categorized Changelog
   # =============================================================================
   release:
     name: Create Release
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [validate, build]
+    needs: [validate, build, build-arch]
     if: ${{ github.event.inputs.dry_run != 'true' }}
     permissions:
       contents: write
@@ -414,8 +447,14 @@ jobs:
       - name: Download artifacts
         uses: actions/download-artifact@v8
         with:
-          name: ${{ needs.build.outputs.artifact_name }}
+          name: release-${{ needs.validate.outputs.version }}-ubuntu
           path: artifacts
+
+      - name: Download Arch artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: release-${{ needs.validate.outputs.version }}-arch
+          path: artifacts/arch
 
       - name: List downloaded artifacts
         run: |
@@ -498,6 +537,11 @@ jobs:
             echo ""
             echo "## 📥 Installation"
             echo ""
+            echo "### One-liner (Arch / any distro, x86_64)"
+            echo '```bash'
+            echo "curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/install.sh | bash"
+            echo '```'
+            echo ""
             echo "### DEB Package (Debian/Ubuntu)"
             echo '```bash'
             echo "wget https://github.com/${{ github.repository }}/releases/download/v${{ env.VERSION }}/${{ env.APP_NAME }}_${{ env.VERSION }}_amd64.deb"
@@ -510,11 +554,18 @@ jobs:
             echo "sudo dnf install ./${{ env.APP_NAME }}-${{ env.VERSION }}-1.x86_64.rpm"
             echo '```'
             echo ""
-            echo "### Tarball (Arch/Other)"
+            echo "### Tarball (Arch - native GTK4)"
+            echo '```bash'
+            echo "wget https://github.com/${{ github.repository }}/releases/download/v${{ env.VERSION }}/${{ env.APP_NAME }}-${{ env.VERSION }}-linux-amd64-arch.tar.gz"
+            echo "tar -xzf ${{ env.APP_NAME }}-${{ env.VERSION }}-linux-amd64-arch.tar.gz"
+            echo "cd ${{ env.APP_NAME }}-${{ env.VERSION }} && sudo ./install.sh"
+            echo '```'
+            echo ""
+            echo "### Tarball (Other distros - built on Ubuntu, may need matching GTK4)"
             echo '```bash'
             echo "wget https://github.com/${{ github.repository }}/releases/download/v${{ env.VERSION }}/${{ env.APP_NAME }}-${{ env.VERSION }}-linux-amd64.tar.gz"
             echo "tar -xzf ${{ env.APP_NAME }}-${{ env.VERSION }}-linux-amd64.tar.gz"
-            echo "cd ${{ env.APP_NAME }}-${{ env.VERSION }} && ./install.sh"
+            echo "cd ${{ env.APP_NAME }}-${{ env.VERSION }} && sudo ./install.sh"
             echo '```'
             echo ""
             echo "### Verify GPG Signature (primary)"
@@ -555,9 +606,10 @@ jobs:
       - name: Sign release artifacts
         run: |
           cd artifacts
+          mkdir -p arch
           shopt -s nullglob
           signed=0
-          for f in *.deb *.rpm *.tar.gz; do
+          for f in *.deb *.rpm *.tar.gz arch/*.tar.gz; do
             gpg --batch --yes --local-user "$RELEASE_GPG_FPR" --armor --detach-sign -o "$f.asc" "$f"
             echo "Signed: $f.asc"
             signed=$((signed+1))
@@ -582,6 +634,8 @@ jobs:
             artifacts/*.rpm
             artifacts/*.asc
             artifacts/checksums-sha256.txt
+            artifacts/arch/*.tar.gz
+            artifacts/arch/*.asc
           fail_on_unmatched_files: true
           generate_release_notes: false
         env:
@@ -609,7 +663,7 @@ jobs:
     name: Update APT Repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [validate, build, release]
+    needs: [validate, build, build-arch, release]
     if: ${{ github.event.inputs.dry_run != 'true' && needs.validate.outputs.is_prerelease != 'true' }}
     permissions:
       contents: write
@@ -627,7 +681,7 @@ jobs:
       - name: Download artifacts
         uses: actions/download-artifact@v8
         with:
-          name: ${{ needs.build.outputs.artifact_name }}
+          name: release-${{ needs.validate.outputs.version }}-ubuntu
           path: artifacts
 
       - name: Install dependencies

@@ -116,6 +116,27 @@ type TrayIndicator struct {
 	done chan struct{}
 }
 
+// currentTray holds the single global *TrayIndicator, used by the
+// main-goroutine signal handler to stop the tray from off-thread.
+var (
+	currentTray   *TrayIndicator
+	currentTrayMu sync.Mutex
+)
+
+// setCurrentTray stores the global tray instance.
+func setCurrentTray(t *TrayIndicator) {
+	currentTrayMu.Lock()
+	defer currentTrayMu.Unlock()
+	currentTray = t
+}
+
+// CurrentTray returns the global *TrayIndicator, or nil if not yet created.
+func CurrentTray() *TrayIndicator {
+	currentTrayMu.Lock()
+	defer currentTrayMu.Unlock()
+	return currentTray
+}
+
 // NewTrayIndicator creates a new system tray indicator.
 func NewTrayIndicator(app *Application) *TrayIndicator {
 	return &TrayIndicator{
@@ -127,7 +148,16 @@ func NewTrayIndicator(app *Application) *TrayIndicator {
 
 // Run starts the system tray indicator.
 func (t *TrayIndicator) Run() {
+	setCurrentTray(t)
 	systray.Run(t.onReady, t.onExit)
+}
+
+// Quit asks the system tray to stop. It is safe to call from any goroutine
+// (including a signal handler): systray.Quit() returns systray.Run, whose
+// onExit callback runs on the GTK main thread, where it triggers the app's
+// graceful shutdown. It must never call GTK directly from this goroutine.
+func (t *TrayIndicator) Quit() {
+	systray.Quit()
 }
 
 // applyIcon sets the tray icon by theme name (so hosts that support IconName —
@@ -297,24 +327,14 @@ func (t *TrayIndicator) onExit() {
 
 	t.stopUptimeCounter()
 
-	// Gracefully disconnect active VPN connections
-	if t.app != nil && t.app.vpnManager != nil {
-		connections := t.app.vpnManager.ListConnections()
-		for _, conn := range connections {
-			logger.LogInfo("Tray: Disconnecting VPN %s on exit", conn.Profile.Name)
-			if err := t.app.vpnManager.Disconnect(conn.Profile.ID); err != nil {
-				logger.LogWarn("Tray: Failed to disconnect %s: %v", conn.Profile.Name, err)
-			}
-		}
-	}
-
 	logger.LogInfo("Tray indicator shutdown complete")
 
-	// Now that cleanup is done, quit the GTK application.
-	// This MUST be the last action - after VPN disconnects and cleanup.
-	if t.app != nil {
-		t.app.Quit()
-	}
+	// Converge to the single exit path: QuitFromMainThread runs the graceful
+	// teardown (disconnect ALL active connections incl. WireGuard/Tailscale,
+	// restore DNS/IPv6, force-release the kill switch) and quits GTK, both on
+	// the GTK main thread. Idempotent, so it is safe if another exit path
+	// (signal / Ctrl+Q) already ran it.
+	t.app.QuitFromMainThread()
 }
 
 // ════════════════════════════════════════════════════════════════════════════

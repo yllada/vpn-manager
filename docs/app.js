@@ -156,6 +156,8 @@
       return assets.find(a => a.name.includes(pattern));
     }
 
+    const INSTALL_SCRIPT = 'https://raw.githubusercontent.com/yllada/vpn-manager/main/scripts/install.sh';
+
     function generateCommands(assets, version) {
       const debAsset = findAsset(assets, '.deb');
       const rpmAsset = findAsset(assets, '.rpm');
@@ -180,7 +182,8 @@ vpn-manager`
 vpn-manager`
           : generateTarballCommand(tarAsset, version),
 
-        arch: generateTarballCommand(tarAsset, version)
+        arch: `<span class="t-comment"># One-liner — installs the Arch-native build, then the daemon</span>
+<span class="t-cmd">curl</span> -fsSL ${INSTALL_SCRIPT} | <span class="t-cmd">bash`
       };
     }
 

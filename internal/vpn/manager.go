@@ -179,8 +179,8 @@ func (m *Manager) registerShutdownHooks() {
 
 	// Disable kill switch
 	sm.Register("killswitch-disable", shutdown.PriorityLow, func(ctx context.Context) error {
-		logger.LogInfo("Shutdown: Disabling kill switch")
-		return m.killSwitch.Disable()
+		logger.LogInfo("Shutdown: Force-disabling kill switch")
+		return m.killSwitch.ForceDisable()
 	})
 
 	// Stop health checker

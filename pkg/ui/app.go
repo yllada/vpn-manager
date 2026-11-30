@@ -1,9 +1,11 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
@@ -16,10 +18,32 @@ import (
 	"github.com/yllada/vpn-manager/internal/logger"
 	"github.com/yllada/vpn-manager/internal/notify"
 	"github.com/yllada/vpn-manager/internal/resilience"
+	"github.com/yllada/vpn-manager/internal/shutdown"
 	"github.com/yllada/vpn-manager/internal/vpn"
 	"github.com/yllada/vpn-manager/internal/vpn/health"
 	"github.com/yllada/vpn-manager/pkg/ui/theme"
 )
+
+// currentApplication holds the single global *Application, used by the
+// main-goroutine signal handler to post a quit onto the GTK thread.
+var (
+	currentApplication   *Application
+	currentApplicationMu sync.Mutex
+)
+
+// setCurrentApplication stores the global application instance.
+func setCurrentApplication(a *Application) {
+	currentApplicationMu.Lock()
+	defer currentApplicationMu.Unlock()
+	currentApplication = a
+}
+
+// CurrentApplication returns the global *Application, or nil if not yet created.
+func CurrentApplication() *Application {
+	currentApplicationMu.Lock()
+	defer currentApplicationMu.Unlock()
+	return currentApplication
+}
 
 // Application represents the main application
 type Application struct {
@@ -70,6 +94,7 @@ func NewApplication(appID, version string, startMinimized bool) (*Application, e
 		version:        version,
 		startMinimized: startMinimized,
 	}
+	setCurrentApplication(application)
 
 	// Apply persisted security settings to the runtime — the config is otherwise
 	// only read to populate the Preferences UI, so without this the kill switch
@@ -287,9 +312,35 @@ func (a *Application) Cleanup() {
 	logger.LogInfo("Application cleanup completed")
 }
 
-// Quit closes the application
-func (a *Application) Quit() {
+// runShutdown performs the graceful teardown: stop panel pollers, disconnect
+// every active connection (OpenVPN, WireGuard, Tailscale), restore DNS/IPv6 and
+// force-release the kill switch. It is nil-safe and idempotent (Shutdown is
+// guarded by sync.Once), so it is safe to run from multiple exit paths.
+func (a *Application) runShutdown() {
 	a.Cleanup()
+	_ = shutdown.GetShutdownManager().Shutdown(context.Background())
+}
+
+// QuitFromMainThread requests an orderly exit from ANY goroutine. It posts
+// runShutdown + Quit onto the GTK main thread via glib.IdleAdd, so the GTK
+// calls (a.app.Quit) always run on the GTK thread while teardown completes
+// before the process exits. This is the single convergence point for the
+// window Ctrl+Q, the tray "Quit", and the SIGINT/SIGTERM handler, guaranteeing
+// one code path for graceful shutdown.
+func (a *Application) QuitFromMainThread() {
+	if a == nil {
+		return
+	}
+	glib.IdleAdd(func() {
+		a.runShutdown()
+		a.app.Quit()
+	})
+}
+
+// Quit closes the application. The teardown is done by runShutdown (called from
+// the window Ctrl+Q / signal handler / tray onExit) before GTK quits, so no
+// traffic is dropped and no tunnel is leaked on exit.
+func (a *Application) Quit() {
 	a.app.Quit()
 }
 
