@@ -132,6 +132,27 @@ The daemon handles all privileged operations: firewall rules, VPN process manage
 
 ## Installation
 
+### One-liner (any distro with GTK4)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yllada/vpn-manager/main/scripts/install.sh | bash
+```
+
+Fetches the latest release, verifies the sha256 checksum, and installs the
+GUI, the `vpn-managerd` daemon (systemd), the desktop entry, and the
+socket group. On Arch it prefers the **native-GTK4 tarball** built on Arch;
+everywhere else it uses the generic one. Prompts for sudo once.
+
+### Arch Linux (AUR)
+
+```bash
+paru -S vpn-manager
+```
+
+Compiles the GUI and daemon against your system's GTK4/libadwaita, so there's
+no ABI drift from a prebuilt binary. `scripts/aur/PKGBUILD` is kept in-repo;
+the AUR entry tracks it.
+
 ### Requirements
 
 - GTK4 4.14+, libadwaita 1.5+
@@ -177,8 +198,7 @@ sudo dnf install golang gcc gtk4-devel libadwaita-devel
 
 # Arch
 sudo pacman -S go gcc gtk4 libadwaita
-```
-</details>
+```</details>
 
 ### Daemon Management
 
@@ -187,6 +207,9 @@ sudo systemctl status vpn-managerd   # Check status
 sudo journalctl -u vpn-managerd -f   # View logs
 sudo systemctl restart vpn-managerd  # Restart
 ```
+
+The one-liner and the AUR package manage the daemon automatically. If you
+built from source, `build/install-daemon.sh` installs the unit manually.
 
 ## Configuration
 

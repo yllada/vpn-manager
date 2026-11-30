@@ -380,8 +380,8 @@
           <div class="step">
             <div class="step-num mb-4" aria-hidden="true">1</div>
             <h3 class="text-xl font-semibold mb-2">Install</h3>
-            <p class="text-slate-600 dark:text-slate-400 mb-4">Add the APT repository for automatic updates, or grab the .deb/.rpm package.</p>
-            <code class="inline-block text-sm font-mono text-gnome dark:text-gnome-light bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 rounded-lg">sudo apt install vpn-manager</code>
+            <p class="text-slate-600 dark:text-slate-400 mb-4">One command installs the app, the daemon, and everything in between — on Arch, Ubuntu, Fedora, and any distro that ships GTK4.</p>
+            <code class="inline-block text-sm font-mono text-gnome dark:text-gnome-light bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 rounded-lg">curl -fsSL https://raw.githubusercontent.com/yllada/vpn-manager/main/scripts/install.sh | bash</code>
           </div>
           <div class="step">
             <div class="step-num mb-4" aria-hidden="true">2</div>
@@ -402,7 +402,7 @@
       <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
         <div class="max-w-2xl mb-12 reveal">
           <h2 id="install-heading" class="text-3xl sm:text-4xl font-bold tracking-tight mb-4">Install VPN Manager</h2>
-          <p class="text-lg text-slate-600 dark:text-slate-300">Pick your distribution. Commands below always point at the latest release.</p>
+          <p class="text-lg text-slate-600 dark:text-slate-300">One line installs it everywhere; pick your distribution for the native package. Commands below always point at the latest release.</p>
         </div>
 
         <div class="max-w-3xl reveal">
@@ -481,7 +481,7 @@
           <div id="panel-arch" class="tab-panel" role="tabpanel" aria-labelledby="tab-arch">
             <div class="terminal">
               <div class="terminal-header">
-                <span class="terminal-title">tarball</span>
+                <span class="terminal-title">one-liner · Arch-native build</span>
                 <button onclick="copyInstallCommand('panel-arch')" class="copy-btn" title="Copy to clipboard" aria-label="Copy install commands">
                   <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/>
@@ -490,7 +490,7 @@
               </div>
               <pre><code data-install-cmd><span class="t-comment"># Loading install command…</span></code></pre>
             </div>
-            <p class="text-sm text-slate-500 dark:text-slate-400 mt-4">Requires <code class="font-mono">sudo pacman -S gtk4 libadwaita</code>.</p>
+            <p class="text-sm text-slate-500 dark:text-slate-400 mt-4">The one-liner works on any distro; on Arch it installs the native-GTK4 build and the daemon. (The <code class="font-mono">vpn-managerd</code> daemon is installed automatically.)</p>
           </div>
 
           <!-- Source panel -->
