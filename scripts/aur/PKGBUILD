@@ -1,0 +1,135 @@
+# Maintainer: Yadian Llada Lopez <yadian.llada@gmail.com>
+#
+# VPN Manager (AUR)
+# ------------------
+# GTK4 VPN client (OpenVPN / WireGuard / Tailscale) + privileged daemon
+# that programs the firewall (iptables/nftables) and manages VPN processes.
+#
+# This package compiles from source against the build host's GTK4, which is
+# the whole point of the AUR over the prebuilt tarball: the app links its
+# GUI against system libraries via CGO, so a binary built on another
+# distro is not guaranteed to run here.
+#
+# Installation:
+#   paru -S vpn-manager
+#
+# Post-install: your user is added to the `vpn-manager` group, which is the
+# daemon socket's authorization boundary (root:vpn-manager 0660). Log out
+# and back in for the group to take effect.
+
+pkgname=vpn-manager
+# pkgver is derived from the git tag (vX.Y.Z) at release time.
+pkgver=1.0.4
+pkgrel=1
+pkgdesc="Modern GTK4 VPN manager for OpenVPN, WireGuard and Tailscale"
+arch=(x86_64)
+url="https://github.com/yllada/vpn-manager"
+license=(MIT)
+groups=(vpn-manager)
+
+# The daemon socket is owned by root:vpn-manager (0660); only root and
+# members of this group can talk to the daemon.
+depends=(
+	gtk4
+	libadwaita
+	libgirepository
+	systemd
+)
+
+makedepends=(
+	git
+	go
+	gcc
+	pkgconf
+)
+
+optdepends=(
+	"openvpn: OpenVPN profile support"
+	"wireguard-tools: WireGuard profile support"
+	"tailscale: Tailscale profile support"
+	"nftables: firewall backend (preferred)"
+	"iptables: firewall backend (fallback)"
+)
+
+source=(
+	"${pkgname}::https://github.com/yllada/vpn-manager.git"
+)
+sha256sums=(SKIP)
+
+builddir="${srcdir}/${pkgname}"
+
+pkgver() {
+	cd "${srcdir}/${pkgname}"
+	# Latest vX.Y.Z tag reachable from the fetched history.
+	git describe --tags --abbrev=0 --match 'v[0-9]*' | sed 's/^v//'
+}
+
+build() {
+	cd "${builddir}"
+
+	export CGO_ENABLED=1
+
+	local build_time commit_sha
+	build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	commit_sha="$(git rev-parse --short HEAD)"
+
+	echo ">>> building GUI (vpn-manager) v${pkgver}"
+	go build -trimpath -mod=readonly \
+		-ldflags="-s -w \
+			-X main.appVersion=${pkgver} \
+			-X main.buildTime=${build_time} \
+			-X main.commitSHA=${commit_sha}" \
+		-o vpn-manager ./cmd/vpn-manager
+
+	echo ">>> building daemon (vpn-managerd) v${pkgver}"
+	go build -trimpath -mod=readonly \
+		-ldflags="-s -w \
+			-X main.Version=${pkgver} \
+			-X main.GitCommit=${commit_sha} \
+			-X main.BuildTime=${build_time}" \
+		-o vpn-managerd ./cmd/vpn-managerd
+}
+
+package() {
+	cd "${builddir}"
+
+	install -Dm755 vpn-manager "${pkgdir}/usr/bin/vpn-manager"
+	install -Dm755 vpn-managerd "${pkgdir}/usr/bin/vpn-managerd"
+
+	install -Dm644 build/systemd/vpn-managerd.service \
+		"${pkgdir}/usr/lib/systemd/system/vpn-managerd.service"
+
+	install -Dm644 assets/com.vpnmanager.app.desktop \
+		"${pkgdir}/usr/share/applications/com.vpnmanager.app.desktop"
+
+	install -Dm644 assets/icons/hicolor/scalable/apps/vpn-manager.svg \
+		"${pkgdir}/usr/share/icons/hicolor/scalable/apps/vpn-manager.svg"
+
+	install -Dm644 assets/com.vpnmanager.app.metainfo.xml \
+		"${pkgdir}/usr/share/metainfo/com.vpnmanager.app.metainfo.xml"
+}
+
+post_install() {
+	systemctl daemon-reload
+	systemctl enable vpn-managerd.service
+
+	# Mirror the DEB postinst: add the installing user to the socket group.
+	local user
+	user="$(id -un)"
+	if [[ "$user" != "root" ]]; then
+		usermod -aG vpn-manager "$user" 2>/dev/null || true
+		echo ""
+		echo "  VPN Manager installed."
+		echo "  User '$user' was added to the 'vpn-manager' group."
+		echo "  Log out and back in for the group change to take effect."
+	fi
+}
+
+post_upgrade() {
+	post_install
+}
+
+pre_remove() {
+	systemctl disable --now vpn-managerd.service 2>/dev/null || true
+	systemctl daemon-reload 2>/dev/null || true
+}
