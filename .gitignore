@@ -19,9 +19,10 @@ bin/
 *.rpm
 *.AppImage
 *.flatpak
-build/
+build/*
 # Daemon installation scripts (keep these)
 !build/install-daemon.sh
+!build/install.sh
 !build/uninstall-daemon.sh
 !build/systemd/
 !build/systemd/**
