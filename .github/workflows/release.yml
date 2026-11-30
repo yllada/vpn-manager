@@ -645,6 +645,7 @@ jobs:
             artifacts/checksums-sha256.txt
             artifacts/arch/*.tar.gz
             artifacts/arch/*.asc
+            artifacts/arch/checksums-arch-sha256.txt
           fail_on_unmatched_files: true
           generate_release_notes: false
         env:
