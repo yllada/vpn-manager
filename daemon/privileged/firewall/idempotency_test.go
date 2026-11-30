@@ -85,8 +85,12 @@ func TestEnableKillSwitchIptablesIdempotent(t *testing.T) {
 // repeated enable so a single disable removes it cleanly.
 func TestEmitDNSFirewallIptablesIdempotent(t *testing.T) {
 	rec := captureCommands(t)
-	emitDNSFirewallIptables("tun0")
-	emitDNSFirewallIptables("tun0")
+	if err := emitDNSFirewallIptables("tun0"); err != nil {
+		t.Fatalf("first enable: %v", err)
+	}
+	if err := emitDNSFirewallIptables("tun0"); err != nil {
+		t.Fatalf("second enable: %v", err)
+	}
 	ins := countJumpInserts(*rec, DNSFirewallChainName)
 	del := countJumpDeletes(*rec, DNSFirewallChainName)
 	if ins != 2 {

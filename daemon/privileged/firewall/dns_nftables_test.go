@@ -107,15 +107,6 @@ func TestIsDNSFirewallActiveNftables(t *testing.T) {
 
 // --- nft assertion helpers (recorded argv form) ---
 
-func nftHasRule(rec [][]string, needle string) bool {
-	for _, c := range rec {
-		if c[0] == "nft" && len(c) >= 3 && c[1] == "add" && c[2] == "rule" && contains(c, needle) {
-			return true
-		}
-	}
-	return false
-}
-
 func contains(c []string, s string) bool {
 	for _, x := range c {
 		if x == s {
