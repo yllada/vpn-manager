@@ -16,8 +16,9 @@ import (
 var themeSVGs embed.FS
 
 // Icon-theme names published to the tray host. A host that supports themed
-// icons looks these up in its GtkIconTheme (with the path from
-// ExtractIconTheme prepended) and renders the SVG as a vector.
+// icons looks these up in the icon theme chain (which always ends in
+// hicolor, resolved from the user icon theme directory populated by
+// ExtractIconTheme) and renders the SVG as a vector.
 const (
 	IconNameConnected    = "vpn-manager-connected"
 	IconNameDisconnected = "vpn-manager-disconnected"
@@ -40,25 +41,42 @@ Type=Scalable
 Context=Applications
 `
 
-// ExtractIconTheme writes the embedded tray SVGs into a per-user cache
-// directory laid out as a real icon theme, and returns that directory's path
-// so it can be handed to systray.SetIconThemePath. Doing this at runtime means
-// the themed icons resolve identically whether the app is installed system-wide
-// or run from a build tree — without depending on packaging having populated
-// /usr/share/icons or run gtk-update-icon-cache.
-func ExtractIconTheme() (string, error) {
-	cache, err := os.UserCacheDir()
+// userIconThemeBase returns the per-user icon theme directory, i.e.
+// $XDG_DATA_HOME/icons (default $HOME/.local/share/icons). Every
+// freedesktop GtkIconTheme / QIcon::fromTheme chain ends with the
+// hicolor theme, which is resolved from this directory.
+func userIconThemeBase() (string, error) {
+	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("locate cache dir: %w", err)
+		return "", fmt.Errorf("locate home dir: %w", err)
 	}
-	base := filepath.Join(cache, "vpn-manager", "tray-theme")
-	appsDir := filepath.Join(base, "hicolor", "scalable", "apps")
+	base := filepath.Join(home, ".local", "share")
+	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
+		base = xdg
+	}
+	return filepath.Join(base, "icons"), nil
+}
+
+// ExtractIconTheme writes the embedded tray SVGs into the user icon theme
+// (~/.local/share/icons/hicolor/scalable/apps), where every host that resolves
+// StatusNotifierItem IconName via QIcon::fromTheme finds them — including
+// quickshell, which ignores IconThemePath. A pre-existing hicolor index.theme
+// is left untouched, since it also describes other user-installed icons.
+func ExtractIconTheme() (string, error) {
+	base, err := userIconThemeBase()
+	if err != nil {
+		return "", err
+	}
+	hicolor := filepath.Join(base, "hicolor")
+	appsDir := filepath.Join(hicolor, "scalable", "apps")
 	if err := os.MkdirAll(appsDir, 0o755); err != nil {
 		return "", fmt.Errorf("create theme dir: %w", err)
 	}
 
-	if err := os.WriteFile(filepath.Join(base, "hicolor", "index.theme"), []byte(hicolorIndex), 0o644); err != nil {
-		return "", fmt.Errorf("write index.theme: %w", err)
+	if _, err := os.Stat(filepath.Join(hicolor, "index.theme")); os.IsNotExist(err) {
+		if err := os.WriteFile(filepath.Join(hicolor, "index.theme"), []byte(hicolorIndex), 0o644); err != nil {
+			return "", fmt.Errorf("write index.theme: %w", err)
+		}
 	}
 
 	entries, err := themeSVGs.ReadDir("theme")
