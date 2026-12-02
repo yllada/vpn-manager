@@ -171,12 +171,13 @@ func (t *TrayIndicator) applyIcon(name string, pixmap []byte) {
 
 // onReady is called when the systray is ready.
 func (t *TrayIndicator) onReady() {
-	// Expose the app's themed icons to the host so IconName resolves to a
-	// vector, regardless of whether the app is installed or run from a tree.
-	if base, err := trayicons.ExtractIconTheme(); err != nil {
-		logger.LogWarn("Tray: could not extract themed icons, falling back to pixmap: %v", err)
-	} else {
-		systray.SetIconThemePath(base)
+	// Publish the app's themed icons to the user icon theme so IconName
+	// resolves to a vector on every host. Note: no SetIconThemePath —
+	// quickshell ignores the spec-compliant themed lookup via IconThemePath
+	// and renders its missing-image placeholder instead; the user theme
+	// directory is in every host's icon lookup chain.
+	if _, err := trayicons.ExtractIconTheme(); err != nil {
+		logger.LogWarn("Tray: could not install themed icons, hosts relying on IconName will fall back to the pixmap: %v", err)
 	}
 
 	// Set disconnected state initially
