@@ -1,15 +1,15 @@
 Package: vpn-manager
-Version: 2.6.0
+Version: 2.7.1
 Architecture: amd64
 Maintainer: VPN Manager Team <yadian.llada@gmail.com>
-Installed-Size: 51016
+Installed-Size: 51072
 Depends: libgtk-4-1, libadwaita-1-0, libnotify-bin
 Recommends: openvpn | openvpn3, wireguard-tools, tailscale
-Filename: pool/main/v/vpn-manager/vpn-manager_2.6.0_amd64.deb
-Size: 10803022
-MD5sum: 4acef83c70e625c92068e949ec7ac253
-SHA1: ecd90be53fde07f3ec03731ad47464b24379be5c
-SHA256: 82bc594d76b331e7791e754f84f88a1b4fbab775223ab538ae5b6358cc2989ab
+Filename: pool/main/v/vpn-manager/vpn-manager_2.7.1_amd64.deb
+Size: 10826408
+MD5sum: d7b4e01cc9bb8465652801c47a51ea0a
+SHA1: 60d9f9058e80de2c4c4762b1acea3cd90a5080c5
+SHA256: 2e8675b42bfc31d505d3d9839326cc0f9fa72ba144a801633925c1a5109604d2
 Section: net
 Priority: optional
 Homepage: https://github.com/yllada/vpn-manager
