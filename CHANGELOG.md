@@ -5,6 +5,14 @@ All notable changes to VPN Manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.1] - 2026-12-02
+### Fixed
+- **Tray icon on Quickshell/Omarchy hosts.** The system tray icon rendered as a missing-image placeholder because Quickshell resolves `IconName` via `QIcon::fromTheme` and builds a flat path from `IconThemePath`, ignoring the freedesktop theme hierarchy. Tray SVGs are now installed into the user icon theme (`~/.local/share/icons/hicolor/scalable/apps/`) and `IconThemePath` is no longer published; the `IconPixmap` fallback is unchanged. Existing `hicolor/index.theme` files are left untouched.
+- **Arch tarball checksum not uploaded.** The release workflow did not upload `checksums-arch-sha256.txt`, so the one-liner installer skipped checksum verification for the Arch tarball. The asset is now uploaded alongside the Arch build.
+
+### Changed
+- **Removed the required-PR review on `main`** so the release workflow's `Update APT Repository` job can commit the generated APT metadata back to `main` directly with its own token (it previously hit the protected-branch `GH006` error and the APT repository was never updated).
+
 ## [2.7.0] - 2026-11-29
 ### Added
 - **Arch Linux support.** VPN Manager now ships first-class support for Arch: an AUR `PKGBUILD` that compiles the GUI and daemon against the host's own GTK4/libadwaita (no ABI drift from a prebuilt binary), a `curl | bash` one-liner installer, and an Arch-native release tarball built on `archlinux:latest`. The one-liner and the installer both work on any GTK4 distro.
