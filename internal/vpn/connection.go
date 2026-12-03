@@ -34,6 +34,15 @@ func (m *Manager) Connect(profileID string, username string, password string) er
 		}
 	}
 
+	// Domain-level mutual exclusion: refuse to start a second tunnel while any
+	// OTHER tunnel (any protocol) is already connected or connecting. This is
+	// the single source of truth — the UI's ConnectExclusive is a friendlier
+	// front end for the same rule, but it only covers the window's connect
+	// buttons and does not reach tray / external / programmatic triggers.
+	if m.hasOtherActiveTunnel(profileID) {
+		return ErrOtherTunnelActive
+	}
+
 	// Get the profile
 	profile, err := m.profileManager.Get(profileID)
 	if err != nil {
@@ -79,6 +88,31 @@ func (m *Manager) Connect(profileID string, username string, password string) er
 	}
 
 	return nil
+}
+
+// hasOtherActiveTunnel reports whether any tunnel OTHER than profileID is
+// currently connected or connecting. Called with m.mu held. This is the
+// domain-level mutual-exclusion check: the single source of truth that no second
+// tunnel may start while another is up, regardless of which path (panel, tray,
+// or programmatic) initiated the connect.
+func (m *Manager) hasOtherActiveTunnel(profileID string) bool {
+	for id, c := range m.connections {
+		if id == profileID {
+			continue
+		}
+		c.mu.RLock()
+		active := c.Status == StatusConnected || c.Status == StatusConnecting
+		c.mu.RUnlock()
+		if active {
+			return true
+		}
+	}
+	for _, c := range m.otherConns {
+		if c.Status == StatusConnected || c.Status == StatusConnecting {
+			return true
+		}
+	}
+	return false
 }
 
 // Disconnect terminates an active VPN connection.

@@ -62,6 +62,7 @@ const (
 	ErrCodeTunnelSetupFailed   ErrorCode = "VPN-006"
 	ErrCodeRouteConfigFailed   ErrorCode = "VPN-007"
 	ErrCodeExitNodeFailed      ErrorCode = "VPN-008"
+	ErrCodeOtherTunnelActive   ErrorCode = "VPN-009"
 
 	// System errors (SYS-xxx)
 	ErrCodeProcessFailed     ErrorCode = "SYS-001"
@@ -247,11 +248,12 @@ func codeToSeverity(code ErrorCode) ErrorSeverity {
 // These can be checked with errors.Is() for proper error handling.
 var (
 	// Connection errors.
-	ErrAlreadyConnected = NewVPNError(ErrCodeAlreadyConnected, "connection already active")
-	ErrNotConnected     = NewVPNError(ErrCodeNotConnected, "no active connection")
-	ErrConnectionFailed = NewVPNError(ErrCodeConnectionFailed, "connection failed")
-	ErrTimeout          = NewVPNError(ErrCodeConnectionTimeout, "operation timed out")
-	ErrCancelled        = errors.New("operation cancelled")
+	ErrAlreadyConnected  = NewVPNError(ErrCodeAlreadyConnected, "connection already active")
+	ErrOtherTunnelActive = NewVPNError(ErrCodeOtherTunnelActive, "another VPN tunnel is already active")
+	ErrNotConnected      = NewVPNError(ErrCodeNotConnected, "no active connection")
+	ErrConnectionFailed  = NewVPNError(ErrCodeConnectionFailed, "connection failed")
+	ErrTimeout           = NewVPNError(ErrCodeConnectionTimeout, "operation timed out")
+	ErrCancelled         = errors.New("operation cancelled")
 
 	// Profile errors.
 	ErrProfileNotFound = NewVPNError(ErrCodeProfileNotFound, "profile not found")

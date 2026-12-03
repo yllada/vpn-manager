@@ -533,11 +533,11 @@ func TestTunnelSecurityShouldTeardown(t *testing.T) {
 	}
 
 	cases := []struct {
-		name        string
-		connections int
-		otherConns  int
+		name          string
+		connections   int
+		otherConns    int
 		callersActive int
-		want        bool
+		want          bool
 	}{
 		{"no tunnels at all, wg path", 0, 0, 0, true},
 		{"one other tunnel up, wg path", 0, 1, 0, false},
@@ -564,5 +564,169 @@ func TestTunnelSecurityShouldTeardown(t *testing.T) {
 			m.otherConns = make(map[string]vpntypes.ActiveConnection)
 			m.mu.Unlock()
 		})
+	}
+}
+
+// TestHasOtherActiveTunnel pins the domain-level mutual-exclusion rule:
+// hasOtherActiveTunnel(profileID) must report true when ANY tunnel other than
+// profileID is connected or connecting, and false when every other tunnel is
+// disconnected/failed. This is the single source of truth behind Connect
+// refusing a second tunnel, so it is tested directly rather than through the
+// GTK-adjacent Connect path.
+func TestHasOtherActiveTunnel(t *testing.T) {
+	t.Parallel()
+
+	newConn := func(status ConnectionStatus) *Connection {
+		return &Connection{
+			Status:   status,
+			stopChan: make(chan struct{}),
+		}
+	}
+	newOther := func(status ConnectionStatus) vpntypes.ActiveConnection {
+		return vpntypes.ActiveConnection{Status: status}
+	}
+
+	tests := []struct {
+		name        string
+		profileID   string
+		connections map[string]*Connection
+		otherConns  map[string]vpntypes.ActiveConnection
+		want        bool
+	}{
+		{
+			name:        "empty maps - no other tunnel",
+			profileID:   "A",
+			connections: map[string]*Connection{},
+			otherConns:  map[string]vpntypes.ActiveConnection{},
+			want:        false,
+		},
+		{
+			name:        "other openvpn profile connected",
+			profileID:   "A",
+			connections: map[string]*Connection{"B": newConn(StatusConnected)},
+			otherConns:  map[string]vpntypes.ActiveConnection{},
+			want:        true,
+		},
+		{
+			name:        "other openvpn profile connecting counts as active",
+			profileID:   "A",
+			connections: map[string]*Connection{"B": newConn(StatusConnecting)},
+			otherConns:  map[string]vpntypes.ActiveConnection{},
+			want:        true,
+		},
+		{
+			name:        "other openvpn profile disconnected does not count",
+			profileID:   "A",
+			connections: map[string]*Connection{"B": newConn(StatusDisconnected)},
+			otherConns:  map[string]vpntypes.ActiveConnection{},
+			want:        false,
+		},
+		{
+			name:        "self profile active does not count as OTHER tunnel",
+			profileID:   "A",
+			connections: map[string]*Connection{"A": newConn(StatusConnected)},
+			otherConns:  map[string]vpntypes.ActiveConnection{},
+			want:        false,
+		},
+		{
+			name:        "wireguard other conn connected",
+			profileID:   "A",
+			connections: map[string]*Connection{},
+			otherConns:  map[string]vpntypes.ActiveConnection{"wg1": newOther(StatusConnected)},
+			want:        true,
+		},
+		{
+			name:        "tailscale other conn connecting",
+			profileID:   "A",
+			connections: map[string]*Connection{},
+			otherConns:  map[string]vpntypes.ActiveConnection{"ts": newOther(StatusConnecting)},
+			want:        true,
+		},
+		{
+			name:        "multiple other conns all disconnected",
+			profileID:   "A",
+			connections: map[string]*Connection{"B": newConn(StatusDisconnected)},
+			otherConns:  map[string]vpntypes.ActiveConnection{"wg": newOther(StatusDisconnected)},
+			want:        false,
+		},
+		{
+			name:        "mix - one disconnected one connected",
+			profileID:   "A",
+			connections: map[string]*Connection{"B": newConn(StatusDisconnected)},
+			otherConns:  map[string]vpntypes.ActiveConnection{"wg": newOther(StatusConnected)},
+			want:        true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, err := NewManager()
+			if err != nil {
+				t.Fatalf("NewManager failed: %v", err)
+			}
+			m.mu.Lock()
+			m.connections = tc.connections
+			m.otherConns = tc.otherConns
+			got := m.hasOtherActiveTunnel(tc.profileID)
+			m.mu.Unlock()
+			if got != tc.want {
+				t.Errorf("hasOtherActiveTunnel(%q) = %v, want %v", tc.profileID, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestConnectRefusesWhenOtherProtocolActive exercises the full Connect path's
+// mutual-exclusion branch: with another tunnel marked connected, Connect for a
+// different profile must return ErrOtherTunnelActive (not a provider error).
+// Because Connect resolves the profile only AFTER the gate, the test seeds the
+// gate's inputs and lets it refuse before profile lookup.
+func TestConnectRefusesWhenOtherProtocolActive(t *testing.T) {
+	m, err := NewManager()
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+
+	// Seed a foreign OpenVPN connection as connected.
+	other := &Connection{
+		Status:   StatusConnected,
+		stopChan: make(chan struct{}),
+	}
+	m.mu.Lock()
+	m.connections = map[string]*Connection{"other-profile": other}
+	m.mu.Unlock()
+
+	err = m.Connect("target-profile", "user", "pass")
+	if err != ErrOtherTunnelActive {
+		t.Errorf("Connect with another tunnel active: got %v, want ErrOtherTunnelActive", err)
+	}
+}
+
+// TestConnectAllowsWhenNoOtherActive confirms the gate does not refuse when no
+// other tunnel is active, i.e. Connect proceeds past the mutual-exclusion check
+// (it will then fail at profile lookup for the nonexistent id, which proves the
+// gate itself did not reject).
+func TestConnectAllowsWhenNoOtherActive(t *testing.T) {
+	m, err := NewManager()
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+
+	// A disconnected foreign connection must not block.
+	other := &Connection{
+		Status:   StatusDisconnected,
+		stopChan: make(chan struct{}),
+	}
+	m.mu.Lock()
+	m.connections = map[string]*Connection{"other-profile": other}
+	m.otherConns = map[string]vpntypes.ActiveConnection{
+		"ts": {Status: StatusDisconnected},
+	}
+	m.mu.Unlock()
+
+	err = m.Connect("target-profile", "user", "pass")
+	if err == ErrOtherTunnelActive {
+		t.Errorf("Connect with no other active tunnel: got ErrOtherTunnelActive, want to proceed to profile lookup")
 	}
 }

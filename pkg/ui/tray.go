@@ -865,58 +865,79 @@ func (t *TrayIndicator) quickConnect(profile *profilepkg.Profile) {
 
 // ConnectFromTray connects to a VPN profile from the tray.
 // This is called when connecting via dialogs or external triggers.
+//
+// The actual connect is routed through the window's mutual-exclusion gate
+// (ConnectExclusive) when a window exists, so a tray connect can never slip
+// a second tunnel past the panels — the exact H1 gap the gate was missing.
+// When no window is built yet (minimized start on a tray-only host), fall
+// back to a direct connect; the domain Manager.Connect gate still enforces
+// exclusivity as a hard backstop.
 func (t *TrayIndicator) ConnectFromTray(profile *profilepkg.Profile, username, password string) {
-	t.SetConnecting(profile.Name)
+	body := func() error {
+		t.SetConnecting(profile.Name)
 
-	// Update window UI if visible
-	glib.IdleAdd(func() {
-		if t.app.window != nil && t.app.window.openvpnPanel != nil {
-			t.app.window.openvpnPanel.GetProfileList().UpdateRowStatus(profile.ID, vpn.StatusConnecting)
-			t.app.window.SetStatus(fmt.Sprintf("Connecting to %s...", profile.Name))
-		}
-	})
-
-	if err := t.app.vpnManager.Connect(profile.ID, username, password); err != nil {
-		logger.LogError("tray", "Connect failed for %s: %v", profile.Name, err)
-		t.SetDisconnected()
+		// Update window UI if visible
 		glib.IdleAdd(func() {
 			if t.app.window != nil && t.app.window.openvpnPanel != nil {
-				t.app.window.openvpnPanel.GetProfileList().UpdateRowStatus(profile.ID, vpn.StatusDisconnected)
+				t.app.window.openvpnPanel.GetProfileList().UpdateRowStatus(profile.ID, vpn.StatusConnecting)
+				t.app.window.SetStatus(fmt.Sprintf("Connecting to %s...", profile.Name))
 			}
+		})
+
+		if err := t.app.vpnManager.Connect(profile.ID, username, password); err != nil {
+			logger.LogError("tray", "Connect failed for %s: %v", profile.Name, err)
+			t.SetDisconnected()
+			glib.IdleAdd(func() {
+				if t.app.window != nil && t.app.window.openvpnPanel != nil {
+					t.app.window.openvpnPanel.GetProfileList().UpdateRowStatus(profile.ID, vpn.StatusDisconnected)
+				}
+			})
+			return err
+		}
+
+		// Setup auth failure callback for OTP fallback
+		conn, exists := t.app.vpnManager.GetConnection(profile.ID)
+		if exists && !profile.RequiresOTP {
+			savedUsername := username
+			savedPassword := password
+
+			conn.SetOnAuthFailed(func(failedProfile *profilepkg.Profile, needsOTP bool) {
+				if needsOTP {
+					failedProfile.RequiresOTP = true
+					if err := t.app.vpnManager.ProfileManager().Update(failedProfile); err != nil {
+						logger.LogWarn("tray", "Failed to save profile after OTP detection: %v", err)
+					}
+					if err := t.app.vpnManager.Disconnect(failedProfile.ID); err != nil {
+						logger.LogError("tray", "Disconnect after auth failure failed: %v", err)
+					}
+					t.SetDisconnected()
+
+					glib.IdleAdd(func() {
+						if t.app.window != nil {
+							t.app.window.SetStatus(fmt.Sprintf("%s requires OTP", failedProfile.Name))
+						}
+						t.showFloatingOTPDialog(failedProfile, savedUsername, savedPassword)
+					})
+				}
+			})
+		}
+
+		resilience.SafeGoWithName("tray-monitor-connection", func() {
+			t.monitorConnection(profile.ID)
+		})
+		return nil
+	}
+
+	if t.app.window != nil {
+		// ConnectExclusive must run on the GTK main thread; dispatch there so
+		// the in-flight flag and modal confirm dialog serialize with the
+		// panels' own connect flow.
+		glib.IdleAdd(func() {
+			t.app.window.ConnectExclusive("openvpn", profile.ID, profile.Name, body)
 		})
 		return
 	}
-
-	// Setup auth failure callback for OTP fallback
-	conn, exists := t.app.vpnManager.GetConnection(profile.ID)
-	if exists && !profile.RequiresOTP {
-		savedUsername := username
-		savedPassword := password
-
-		conn.SetOnAuthFailed(func(failedProfile *profilepkg.Profile, needsOTP bool) {
-			if needsOTP {
-				failedProfile.RequiresOTP = true
-				if err := t.app.vpnManager.ProfileManager().Update(failedProfile); err != nil {
-					logger.LogWarn("tray", "Failed to save profile after OTP detection: %v", err)
-				}
-				if err := t.app.vpnManager.Disconnect(failedProfile.ID); err != nil {
-					logger.LogError("tray", "Disconnect after auth failure failed: %v", err)
-				}
-				t.SetDisconnected()
-
-				glib.IdleAdd(func() {
-					if t.app.window != nil {
-						t.app.window.SetStatus(fmt.Sprintf("%s requires OTP", failedProfile.Name))
-					}
-					t.showFloatingOTPDialog(failedProfile, savedUsername, savedPassword)
-				})
-			}
-		})
-	}
-
-	resilience.SafeGoWithName("tray-monitor-connection", func() {
-		t.monitorConnection(profile.ID)
-	})
+	body()
 }
 
 // monitorConnection monitors VPN connection state.

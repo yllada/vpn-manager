@@ -27,9 +27,10 @@ import (
 
 // Common errors - re-exported from errors package for convenience.
 var (
-	ErrAlreadyConnected = errors.ErrAlreadyConnected
-	ErrNotConnected     = errors.ErrNotConnected
-	ErrConnectionFailed = errors.ErrConnectionFailed
+	ErrAlreadyConnected  = errors.ErrAlreadyConnected
+	ErrOtherTunnelActive = errors.ErrOtherTunnelActive
+	ErrNotConnected      = errors.ErrNotConnected
+	ErrConnectionFailed  = errors.ErrConnectionFailed
 )
 
 // ConnectionStatus is an alias for vpntypes.ConnectionStatus.
