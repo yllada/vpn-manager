@@ -5,8 +5,6 @@
 package security
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/yllada/vpn-manager/internal/daemon"
@@ -92,32 +90,4 @@ func installFakeDaemon(t *testing.T, fd *fakeDaemon) {
 		ipv6Enable = origV6Enable
 		ipv6Disable = origV6Disable
 	})
-}
-
-// useTempStatePaths redirects the root-owned /var/lib state files to a
-// per-test temp dir so persistence round-trips run without root.
-func useTempStatePaths(t *testing.T) (ksPath, dnsPath string) {
-	t.Helper()
-
-	origKS := killSwitchStatePath
-	origDNS := dnsStatePath
-	origEnsure := ensureStateDir
-
-	dir := t.TempDir()
-	killSwitchStatePath = filepath.Join(dir, "killswitch.state")
-	dnsStatePath = filepath.Join(dir, "dns.state")
-	ensureStateDir = func() error { return nil }
-
-	t.Cleanup(func() {
-		killSwitchStatePath = origKS
-		dnsStatePath = origDNS
-		ensureStateDir = origEnsure
-	})
-	return killSwitchStatePath, dnsStatePath
-}
-
-// fileExists is a small assertion helper for state files.
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
