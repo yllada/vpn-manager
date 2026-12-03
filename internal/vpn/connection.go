@@ -152,30 +152,12 @@ func (m *Manager) Disconnect(profileID string) error {
 
 	// Disable kill switch, DNS and IPv6 protection if no other connections
 	// remain, restoring the system to its pre-VPN state on user disconnect.
-	// (Shutdown hooks also restore these on app exit; this covers the normal
-	// disconnect path.)
-	if len(m.connections) <= 1 {
-		if err := m.killSwitch.Disable(); err != nil {
-			logger.LogWarn("killswitch", "failed to disable: %v", err)
-		}
-		if m.dnsProtection != nil {
-			if err := m.dnsProtection.Disable(); err != nil {
-				logger.LogWarn("dns", "failed to disable: %v", err)
-			}
-		}
-		if m.ipv6Protection != nil {
-			if err := m.ipv6Protection.Disable(); err != nil {
-				logger.LogWarn("ipv6", "failed to disable: %v", err)
-			}
-		}
-	}
-
-	// Disable per-app tunneling if no other connections remain
-	if len(m.connections) <= 1 && m.appTunnel.IsEnabled() {
-		if err := m.appTunnel.Disable(); err != nil {
-			logger.LogWarn("apptunnel", "failed to disable: %v", err)
-		}
-	}
+	// Shared by every protocol's disconnect path; a no-op while another tunnel
+	// is still active. (Shutdown hooks also restore these on app exit; this
+	// covers the normal disconnect path.)
+	// At this point m.connections still holds the record being torn down and
+	// m.mu is held: count it as active and skip while another tunnel is up.
+	m.teardownTunnelSecurityLocked(1)
 
 	// Update status
 	conn.mu.Lock()
@@ -352,9 +334,94 @@ var monitorStarter = func(m *Manager, conn *Connection) {
 	})
 }
 
-// enablePostConnectionFeatures enables kill switch, split tunneling, and stats
-// after a successful VPN connection. Used by both direct OpenVPN and NetworkManager paths.
-func (m *Manager) enablePostConnectionFeatures(conn *Connection) {
+// tunnelSecurityShouldTeardown reports whether the shared tunnel security
+// teardown should run given how many tunnels are still up INCLUDING the one
+// being torn down (callersActive: 0 for the WireGuard path, which has already
+// unregistered; 1 for the OpenVPN path, whose record is still present). The
+// caller must hold m.mu (read or write).
+func (m *Manager) tunnelSecurityShouldTeardown(callersActive int) bool {
+	return len(m.connections)+len(m.otherConns)-callersActive == 0
+}
+
+// teardownTunnelSecurityLocked disables kill switch, DNS and IPv6 protection
+// when no other active tunnel remains. See tunnelSecurityShouldTeardown for
+// callersActive. The caller must hold m.mu (read or write).
+func (m *Manager) teardownTunnelSecurityLocked(callersActive int) {
+	if !m.tunnelSecurityShouldTeardown(callersActive) {
+		return
+	}
+	if m.killSwitch != nil {
+		if err := m.killSwitch.Disable(); err != nil {
+			logger.LogWarn("killswitch", "failed to disable: %v", err)
+		}
+	}
+	if m.dnsProtection != nil {
+		if err := m.dnsProtection.Disable(); err != nil {
+			logger.LogWarn("dns", "failed to disable: %v", err)
+		}
+	}
+	if m.ipv6Protection != nil {
+		if err := m.ipv6Protection.Disable(); err != nil {
+			logger.LogWarn("ipv6", "failed to disable: %v", err)
+		}
+	}
+	if m.appTunnel != nil && m.appTunnel.IsEnabled() {
+		if err := m.appTunnel.Disable(); err != nil {
+			logger.LogWarn("apptunnel", "failed to disable: %v", err)
+		}
+	}
+}
+
+// TeardownTunnelSecurity restores the system to its pre-VPN state when a
+// tunnel is torn down and no other tunnel remains active. Call it after
+// unregistering the connection being disconnected. It is a no-op while any
+// other tunnel is still up.
+func (m *Manager) TeardownTunnelSecurity() {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	m.teardownTunnelSecurityLocked(0)
+}
+
+// EstablishTunnelSecurity arms the protocol-agnostic post-connection security
+// features (kill switch, DNS protection, IPv6 protection) for a confirmed
+// tunnel. OpenVPN calls it from runPostConnectionFeatures; WireGuard and
+// Tailscale reach it through their onEstablished hooks, so protection is no
+// longer OpenVPN-only. vpnIP is empty for non-OpenVPN tunnels (the kill
+// switch then locks everything down without a server exception).
+func (m *Manager) EstablishTunnelSecurity(vpnIface, vpnIP string) {
+	if m.killSwitch != nil {
+		switch m.killSwitch.GetMode() {
+		case security.KillSwitchAlways:
+			if err := m.killSwitch.Enable(vpnIface, vpnIP); err != nil {
+				logger.LogWarn("killswitch", "failed to enable: %v", err)
+			}
+		case security.KillSwitchAuto:
+			// Clear any network lock left over from a previous unexpected drop.
+			if err := m.killSwitch.Disable(); err != nil {
+				logger.LogDebug("killswitch", "no prior network lock to clear: %v", err)
+			}
+		}
+	}
+	if m.dnsProtection != nil {
+		dnsServers := m.dnsProtection.ConfiguredServers()
+		if err := m.dnsProtection.Enable(vpnIface, dnsServers); err != nil {
+			logger.LogWarn("dns", "failed to enable: %v", err)
+		}
+	}
+	if m.ipv6Protection != nil {
+		// The tunnel's server side does not provide IPv6 (OpenVPN configs here
+		// are IPv4; WireGuard/Tailscale have no server endpoint to trust), so
+		// the safe choice blocks IPv6 to prevent leaks.
+		if err := m.ipv6Protection.Enable(vpnIface, false); err != nil {
+			logger.LogWarn("ipv6", "failed to enable: %v", err)
+		}
+	}
+}
+
+// runPostConnectionFeatures applies the protocol-agnostic security features
+// for a connection and starts stats collection. It is the single entry point
+// every protocol reaches once its tunnel is confirmed up.
+func (m *Manager) runPostConnectionFeatures(conn *Connection) {
 	tunIface := m.detectTunInterface()
 	vpnServerIP := m.getVPNServerIP(conn.Profile)
 
@@ -365,45 +432,7 @@ func (m *Manager) enablePostConnectionFeatures(conn *Connection) {
 	conn.serverIP = vpnServerIP
 	conn.mu.Unlock()
 
-	// Kill Switch.
-	//   Always (lockdown): block all non-VPN traffic for the whole session —
-	//     only traffic through the tunnel is ever allowed.
-	//   Auto (network lock): do NOT block while the tunnel is healthy, so split
-	//     tunnels keep working; the lock is engaged only if the tunnel drops
-	//     unexpectedly (see monitorDaemonConnection). On (re)connect, clear any
-	//     lock left over from a previous drop.
-	if m.killSwitch != nil {
-		switch m.killSwitch.GetMode() {
-		case security.KillSwitchAlways:
-			if err := m.killSwitch.Enable(tunIface, vpnServerIP); err != nil {
-				logger.LogWarn("killswitch", "failed to enable: %v", err)
-			}
-		case security.KillSwitchAuto:
-			if err := m.killSwitch.Disable(); err != nil {
-				logger.LogDebug("killswitch", "no prior network lock to clear: %v", err)
-			}
-		}
-	}
-
-	// DNS Protection. Enable applies whatever server list it is handed (it does
-	// not read its own config.CustomServers), so pass the configured servers —
-	// the cloudflare/google/custom resolvers — as vpnDNS. In auto/system mode
-	// ConfiguredServers returns nil and Enable falls back to the VPN gateway DNS.
-	if m.dnsProtection != nil {
-		dnsServers := m.dnsProtection.ConfiguredServers()
-		if err := m.dnsProtection.Enable(tunIface, dnsServers); err != nil {
-			logger.LogWarn("dns", "failed to enable: %v", err)
-		}
-	}
-
-	// IPv6 Protection. Pass vpnSupportsIPv6=false: OpenVPN tunnels here are IPv4,
-	// so the safe choice blocks IPv6 to prevent leaks (auto/route modes also
-	// block when the VPN lacks IPv6 support).
-	if m.ipv6Protection != nil {
-		if err := m.ipv6Protection.Enable(tunIface, false); err != nil {
-			logger.LogWarn("ipv6", "failed to enable: %v", err)
-		}
-	}
+	m.EstablishTunnelSecurity(tunIface, vpnServerIP)
 
 	// Split Tunnel Routes for the NetworkManager backend only.
 	// With direct OpenVPN both modes are handled by the daemon via OpenVPN's own
@@ -420,6 +449,12 @@ func (m *Manager) enablePostConnectionFeatures(conn *Connection) {
 
 	// Stats Collection
 	m.StartStatsCollection(conn.Profile.ID, vpntypes.ProviderOpenVPN, tunIface, vpnServerIP)
+}
+
+// enablePostConnectionFeatures enables kill switch, split tunneling, and stats
+// after a successful VPN connection. Used by both direct OpenVPN and NetworkManager paths.
+func (m *Manager) enablePostConnectionFeatures(conn *Connection) {
+	m.runPostConnectionFeatures(conn)
 }
 
 // runNMConnection executes VPN connection via NetworkManager.

@@ -911,3 +911,33 @@ func containsSubstring(s, substr string) bool {
 	}
 	return false
 }
+
+// T6/S6: the provider must signal the shared tunnel-security hook at the
+// moment the tunnel is confirmed up, so kill switch/DNS/IPv6 protection is
+// armed for WireGuard too (previously OpenVPN-only).
+func TestRunEstablishedInvokesOnEstablished(t *testing.T) {
+	p := NewProvider()
+	var called int
+	p.SetOnEstablished(func(profileID, name, vpnIP, iface string) {
+		called++
+		if profileID != "wg-test" {
+			t.Errorf("profileID = %q, want wg-test", profileID)
+		}
+		if name != "TestNet" {
+			t.Errorf("name = %q, want TestNet", name)
+		}
+		if vpnIP != "" {
+			t.Errorf("vpnIP = %q, want empty for WireGuard", vpnIP)
+		}
+		if iface != "wg-test0" {
+			t.Errorf("iface = %q, want wg-test0", iface)
+		}
+	})
+	p.runEstablished("wg-test", "TestNet", "", "wg-test0")
+	if called != 1 {
+		t.Fatalf("onEstablished called %d times, want 1", called)
+	}
+	// A provider with no hook must not panic.
+	p2 := NewProvider()
+	p2.runEstablished("wg-test", "TestNet", "", "wg-test0")
+}

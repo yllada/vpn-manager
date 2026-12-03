@@ -344,6 +344,18 @@ func (mw *MainWindow) createTailscalePage() {
 		// Register provider with manager
 		mw.app.vpnManager.RegisterProvider(provider)
 
+		// Arm protocol-agnostic security features for Tailscale the moment its
+		// connection is confirmed up (provider fires runEstablished after
+		// `tailscale up` succeeds).
+		provider.SetOnEstablished(func(_ string, iface string) {
+			resilience.SafeGoWithName("tailscale-establish-security", func() {
+				mw.app.vpnManager.EstablishTunnelSecurity(
+					iface,
+					"",
+				)
+			})
+		})
+
 		// Ensure current user is configured as Tailscale operator
 		// This allows running tailscale commands without password prompts
 		// Only prompts for password once if not already configured
@@ -384,6 +396,19 @@ func (mw *MainWindow) createWireGuardPage() {
 
 	// Register provider with manager
 	mw.app.vpnManager.RegisterProvider(provider)
+
+	// Arm protocol-agnostic security features the moment a WireGuard tunnel
+	// is confirmed up, and never again on the UI side. The provider fires the
+	// hook inside runConnection after the daemon's wg-quick up succeeds, so
+	// kill switch/DNS/IPv6 are no longer OpenVPN-only.
+	provider.SetOnEstablished(func(_ string, _ string, _ string, iface string) {
+		resilience.SafeGoWithName("wireguard-establish-security", func() {
+			mw.app.vpnManager.EstablishTunnelSecurity(
+				iface,
+				"",
+			)
+		})
+	})
 
 	// Create WireGuard settings dialog factory
 	settingsFactory := func(host ports.PanelHost, profile *wireguard.Profile, onSave func()) wireguardpanel.SettingsDialog {

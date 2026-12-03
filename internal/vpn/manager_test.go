@@ -522,3 +522,47 @@ func TestConnection_Fields(t *testing.T) {
 		t.Errorf("IPAddress mismatch: %s", conn.IPAddress)
 	}
 }
+
+// T6/S6: the shared tunnel-security teardown must be skipped while another
+// tunnel is still active, and run once when the last tunnel drops. This tests
+// the pure skip decision directly (no kernel, no locks).
+func TestTunnelSecurityShouldTeardown(t *testing.T) {
+	m, err := NewManager()
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+
+	cases := []struct {
+		name        string
+		connections int
+		otherConns  int
+		callersActive int
+		want        bool
+	}{
+		{"no tunnels at all, wg path", 0, 0, 0, true},
+		{"one other tunnel up, wg path", 0, 1, 0, false},
+		{"openvpn record still held, no others", 1, 0, 1, true},
+		{"openvpn record held plus another up", 1, 1, 1, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for i := 0; i < tc.connections; i++ {
+				m.connections["o"+string(rune('a'+i))] = &Connection{}
+			}
+			for i := 0; i < tc.otherConns; i++ {
+				m.otherConns["x"+string(rune('a'+i))] = vpntypes.ActiveConnection{ID: "x" + string(rune('a'+i))}
+			}
+			m.mu.Lock()
+			got := m.tunnelSecurityShouldTeardown(tc.callersActive)
+			m.mu.Unlock()
+			if got != tc.want {
+				t.Errorf("tunnelSecurityShouldTeardown(%d) = %v, want %v", tc.callersActive, got, tc.want)
+			}
+			// Reset the maps for the next case.
+			m.mu.Lock()
+			m.connections = make(map[string]*Connection)
+			m.otherConns = make(map[string]vpntypes.ActiveConnection)
+			m.mu.Unlock()
+		})
+	}
+}

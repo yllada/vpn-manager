@@ -35,6 +35,9 @@ type VPNController interface {
 	ActiveConnections() []vpn.ActiveConnection
 	RegisterConnection(conn vpn.ActiveConnection)
 	UnregisterConnection(id string)
+	// TeardownTunnelSecurity restores the shared security state (kill switch/DNS/
+	// IPv6) after a tunnel drops, unless another protocol is still connected.
+	TeardownTunnelSecurity()
 
 	// Profiles and ancillary services.
 	ProfileManager() *profile.ProfileManager

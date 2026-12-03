@@ -27,6 +27,10 @@ type Provider struct {
 	connections map[string]*Connection
 	client      *Client
 	profileDir  string
+	// onEstablished is invoked on the goroutine once the tunnel is confirmed
+	// up. It lets the host arm the protocol-agnostic post-connection features
+	// (kill switch, DNS, IPv6 protection) that WireGuard previously skipped.
+	onEstablished func(profileID, name, vpnIP, iface string)
 }
 
 // Connection represents an active WireGuard connection.
@@ -243,6 +247,15 @@ func (p *Provider) runConnection(ctx context.Context, conn *Connection) {
 	// Wait a moment for interface to be fully up
 	time.Sleep(500 * time.Millisecond)
 
+	// Arm protocol-agnostic security features for the confirmed tunnel, using
+	// the profile's own interface name so the kill switch / DNS firewall target
+	// the right device.
+	if conn.Profile != nil {
+		p.runEstablished(conn.ProfileID, conn.Profile.Name(), conn.IPAddress, conn.Profile.InterfaceName)
+	} else {
+		p.runEstablished(conn.ProfileID, "", conn.IPAddress, "")
+	}
+
 	// Extract IP address from interface if not already set
 	if conn.IPAddress == "" {
 		resilience.SafeGoWithName("wireguard-update-info", func() {
@@ -254,6 +267,22 @@ func (p *Provider) runConnection(ctx context.Context, conn *Connection) {
 	resilience.SafeGoWithName("wireguard-monitor", func() {
 		p.monitorConnection(ctx, conn)
 	})
+}
+
+// SetOnEstablished registers the hook fired once the tunnel is confirmed up.
+// profileID and name identify the profile; vpnIP is the tunnel's own address
+// (empty until discovered, if at all); iface is the tunnel's network
+// interface (e.g. wg0, tailscale0) used to arm the kill switch / DNS firewall.
+func (p *Provider) SetOnEstablished(fn func(profileID, name, vpnIP, iface string)) {
+	p.onEstablished = fn
+}
+
+// runEstablished invokes the onEstablished hook (no-op when unset).
+func (p *Provider) runEstablished(profileID, name, vpnIP, iface string) {
+	if p.onEstablished == nil {
+		return
+	}
+	p.onEstablished(profileID, name, vpnIP, iface)
 }
 
 // updateConnectionInfo extracts connection details from the interface.
