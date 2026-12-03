@@ -1,11 +1,13 @@
 package wireguard
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/yllada/vpn-manager/internal/daemon"
 	vpntypes "github.com/yllada/vpn-manager/internal/vpn/types"
 )
 
@@ -940,4 +942,35 @@ func TestRunEstablishedInvokesOnEstablished(t *testing.T) {
 	// A provider with no hook must not panic.
 	p2 := NewProvider()
 	p2.runEstablished("wg-test", "TestNet", "", "wg-test0")
+}
+
+// T3/S3 (H3): Connect must report the real wg-quick up result, not return nil
+// optimistically. The daemon-availability seam is forced absent so
+// runConnection sets StatusError and Connect must return a non-nil error.
+// (Before the fix, Connect always returned nil because runConnection ran in a
+// goroutine, letting the UI register a ghost "connected" entry.)
+func TestConnectReturnsErrorWhenTunnelFails(t *testing.T) {
+	daemonAvailableFn = func() bool { return false }
+	t.Cleanup(func() { daemonAvailableFn = daemon.IsDaemonAvailable })
+
+	p := NewProvider()
+	profile := NewProfile("fail-server", "")
+	profile.PrivateKey = "key"
+	profile.PublicKey = "pub"
+	profile.Address = "10.0.0.2/24"
+	profile.Endpoint = "127.0.0.1:51820"
+	profile.AllowedIPs = []string{"0.0.0.0/0"}
+
+	err := p.Connect(context.Background(), profile, vpntypes.AuthInfo{})
+	if err == nil {
+		t.Fatal("Connect returned nil for a failed tunnel; want non-nil error")
+	}
+
+	conn, exists := p.connections[profile.ID()]
+	if !exists {
+		t.Fatal("connection not recorded after Connect")
+	}
+	if status := conn.GetStatus(); status != StatusError {
+		t.Errorf("connection status = %v, want StatusError after failed connect", status)
+	}
 }

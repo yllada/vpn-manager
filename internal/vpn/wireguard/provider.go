@@ -191,22 +191,37 @@ func (p *Provider) Connect(ctx context.Context, profile vpntypes.VPNProfile, aut
 
 	p.connections[profile.ID()] = conn
 
-	// Start connection
-	resilience.SafeGoWithName("wireguard-run-connection", func() {
-		p.runConnection(ctx, conn)
-	})
+	// runConnection is invoked SYNCHRONOUSLY so Connect returns the actual
+	// result of the daemon's wg-quick up — not nil. This is what lets the UI
+	// register the connection as connected only after the tunnel is confirmed
+	// up (previously a failed wg-quick up left a ghost registry entry).
+	p.runConnection(ctx, conn)
 
+	if status := conn.GetStatus(); status != StatusConnected {
+		errStr := conn.LastError
+		if errStr == "" {
+			errStr = "wireguard connection failed"
+		}
+		return fmt.Errorf("%s", errStr)
+	}
 	return nil
 }
 
-// runConnection manages the WireGuard connection lifecycle.
+// daemonAvailableFn mirrors daemon.IsDaemonAvailable as a package var so tests
+// can deterministically force the daemon-absent path without touching the
+// real socket.
+var daemonAvailableFn = daemon.IsDaemonAvailable
+
+// runConnection manages the WireGuard connection lifecycle. It is invoked
+// synchronously from Connect so the daemon's wg-quick up result is reflected
+// in conn.Status before Connect returns (see Connect).
 func (p *Provider) runConnection(ctx context.Context, conn *Connection) {
 	logger.LogDebug("wireguard", "Connecting to %s...", conn.Profile.Name())
 
 	configPath := conn.Profile.ConfigPath
 
 	// Use daemon for privileged operations (required)
-	if !daemon.IsDaemonAvailable() {
+	if !daemonAvailableFn() {
 		logger.LogDebug("wireguard", "Connection failed: vpn-managerd daemon is not running")
 		conn.mu.Lock()
 		conn.Status = StatusError
