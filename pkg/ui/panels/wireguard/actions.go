@@ -157,6 +157,12 @@ func (wp *WireGuardPanel) onConnectProfile(row *WireGuardRow) {
 							Protocol: vpntypes.ProtocolWireGuard,
 							Name:     name,
 							Status:   vpntypes.StatusConnected,
+							// Required for app-exit cleanup: DisconnectAll drains each
+							// non-OpenVPN tunnel via drainWG(c.Iface), and an empty
+							// interface name is rejected by daemon validation, which
+							// would leave the interface up with no protection after
+							// the GUI exits.
+							Iface: row.profile.InterfaceName,
 						})
 						// Traffic statistics (M4): collect bytes from the WireGuard
 						// interface so the Stats panel has real per-protocol data.
