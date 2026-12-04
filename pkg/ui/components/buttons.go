@@ -14,8 +14,6 @@ const (
 	ButtonFlat ButtonStyle = iota
 	// ButtonSuggested is a highlighted action button (primary action).
 	ButtonSuggested
-	// ButtonDestructive is a red/warning button (delete, disconnect).
-	ButtonDestructive
 	// ButtonPill is a rounded button (call-to-action in empty states).
 	ButtonPill
 )
@@ -35,19 +33,6 @@ func NewIconButton(iconName, tooltip string) *gtk.Button {
 	return btn
 }
 
-// NewIconButtonWithStyle creates an icon button with a specific style.
-//
-// Example:
-//
-//	btn := components.NewIconButtonWithStyle("user-trash-symbolic", "Delete", components.ButtonDestructive)
-func NewIconButtonWithStyle(iconName, tooltip string, style ButtonStyle) *gtk.Button {
-	btn := gtk.NewButton()
-	btn.SetIconName(iconName)
-	btn.SetTooltipText(tooltip)
-	applyButtonStyle(btn, style)
-	return btn
-}
-
 // NewLabelButton creates a button with a text label.
 //
 // Example:
@@ -64,7 +49,6 @@ func NewLabelButton(label string) *gtk.Button {
 // Example:
 //
 //	saveBtn := components.NewLabelButtonWithStyle("Save", components.ButtonSuggested)
-//	deleteBtn := components.NewLabelButtonWithStyle("Delete", components.ButtonDestructive)
 func NewLabelButtonWithStyle(label string, style ButtonStyle) *gtk.Button {
 	btn := gtk.NewButton()
 	btn.SetLabel(label)
@@ -109,22 +93,8 @@ func applyButtonStyle(btn *gtk.Button, style ButtonStyle) {
 		btn.AddCSSClass("flat")
 	case ButtonSuggested:
 		btn.AddCSSClass("suggested-action")
-	case ButtonDestructive:
-		btn.AddCSSClass("destructive-action")
 	case ButtonPill:
 		btn.AddCSSClass("pill")
 		btn.AddCSSClass("suggested-action")
 	}
-}
-
-// SetButtonStyle changes the style of an existing button.
-// Removes old style classes before applying new ones.
-func SetButtonStyle(btn *gtk.Button, style ButtonStyle) {
-	// Remove existing style classes
-	btn.RemoveCSSClass("flat")
-	btn.RemoveCSSClass("suggested-action")
-	btn.RemoveCSSClass("destructive-action")
-	btn.RemoveCSSClass("pill")
-
-	applyButtonStyle(btn, style)
 }

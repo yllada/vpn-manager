@@ -3,8 +3,6 @@
 package components
 
 import (
-	"fmt"
-
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 )
 
@@ -98,24 +96,4 @@ func CreateRowIcon(iconName string) *gtk.Image {
 	icon.SetPixelSize(16)
 	icon.AddCSSClass("dim-label")
 	return icon
-}
-
-// FormatBytes formats a byte count in a human-readable format.
-func FormatBytes(bytes uint64) string {
-	const (
-		KB = 1024
-		MB = KB * 1024
-		GB = MB * 1024
-	)
-
-	switch {
-	case bytes >= GB:
-		return fmt.Sprintf("%.1fGB", float64(bytes)/float64(GB))
-	case bytes >= MB:
-		return fmt.Sprintf("%.1fMB", float64(bytes)/float64(MB))
-	case bytes >= KB:
-		return fmt.Sprintf("%.1fKB", float64(bytes)/float64(KB))
-	default:
-		return fmt.Sprintf("%dB", bytes)
-	}
 }
