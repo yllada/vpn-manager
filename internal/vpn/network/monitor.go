@@ -4,13 +4,22 @@ package network
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/yllada/vpn-manager/internal/logger"
 	"github.com/yllada/vpn-manager/internal/resilience"
 )
+
+// nmConnectTimeout bounds the blocking nmcli connect/disconnect calls (the
+// "up" and "down" operations), which wait on the external VPN server. A wedged
+// NetworkManager or an unreachable server must not hang the connect path
+// forever; on timeout the command is killed and the error surfaces to the
+// caller, which can retry or report it.
+const nmConnectTimeout = 60 * time.Second
 
 // NMBackend provides NetworkManager-based VPN connection management.
 // This backend shows the VPN icon in the system panel.
@@ -184,7 +193,9 @@ func (nm *NMBackend) connectWithPasswdFile(connName, password string) error {
 		return fmt.Errorf("password required for VPN connection")
 	}
 
-	cmd := exec.Command("nmcli", "connection", "up", connName, "passwd-file", "/dev/stdin")
+	ctx, cancel := context.WithTimeout(context.Background(), nmConnectTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "nmcli", "connection", "up", connName, "passwd-file", "/dev/stdin")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -225,7 +236,9 @@ func (nm *NMBackend) ConnectWithSecrets(connName, username, password, otp string
 
 	// Try simple connection first (works if password is saved and no OTP)
 	if otp == "" {
-		cmd := exec.Command("nmcli", "connection", "up", connName)
+		ctx, cancel := context.WithTimeout(context.Background(), nmConnectTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "nmcli", "connection", "up", connName)
 		if err := cmd.Run(); err == nil {
 			logger.LogDebug("nm", "Connected to %s", connName)
 			return nil
@@ -238,7 +251,9 @@ func (nm *NMBackend) ConnectWithSecrets(connName, username, password, otp string
 
 // Disconnect terminates a VPN connection via NetworkManager.
 func (nm *NMBackend) Disconnect(connName string) error {
-	cmd := exec.Command("nmcli", "connection", "down", connName)
+	ctx, cancel := context.WithTimeout(context.Background(), nmConnectTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "nmcli", "connection", "down", connName)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		// Try disconnecting all VPN connections

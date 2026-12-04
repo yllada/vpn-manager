@@ -538,6 +538,12 @@ func handleVersion(ctx *HandlerContext) (any, error) {
 	}, nil
 }
 
+// handleGetState is intentionally classPublic: any socket group member can read
+// it. That is safe because the snapshot exposes only coarse subsystem state
+// (kill-switch/DNS/IPv6 status, provider versions) and never credentials, config
+// paths, or the persisted IPv6 restore sysctls — those stay out of the public
+// surface. If a future field becomes sensitive it must be removed here, not
+// added, so the public classification stays honest.
 func handleGetState(ctx *HandlerContext) (any, error) {
 	return ctx.State.Snapshot(), nil
 }
