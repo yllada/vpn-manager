@@ -271,10 +271,15 @@ func (tp *TailscalePanel) DisconnectActive() error {
 		return err
 	}
 
-	// Success: stop stats collection and drop our entry from the cross-protocol
-	// registry.
+	// Success: stop stats collection, drop our entry from the cross-protocol
+	// registry, and restore shared security if no tunnel remains.
 	tp.host.VPNManager().StopStatsCollection()
 	tp.host.VPNManager().UnregisterConnection(vpntypes.ProtocolTailscale)
+	// The panel disconnect path (S2) tears security down after unregister; the
+	// switch path through ConnectExclusive must do the same, otherwise a
+	// Tailscale→OpenVPN switch leaves kill switch/DNS/IPv6 armed on both sides
+	// until an explicit disconnect.
+	tp.host.VPNManager().TeardownTunnelSecurity()
 
 	glib.IdleAdd(func() {
 		if tp.host.GetConfig().ShowNotifications {

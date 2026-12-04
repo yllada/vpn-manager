@@ -157,6 +157,12 @@ func (wp *WireGuardPanel) onConnectProfile(row *WireGuardRow) {
 							Protocol: vpntypes.ProtocolWireGuard,
 							Name:     name,
 							Status:   vpntypes.StatusConnected,
+							// Required for app-exit cleanup: DisconnectAll drains each
+							// non-OpenVPN tunnel via drainWG(c.Iface), and an empty
+							// interface name is rejected by daemon validation, which
+							// would leave the interface up with no protection after
+							// the GUI exits.
+							Iface: row.profile.InterfaceName,
 						})
 						// Traffic statistics (M4): collect bytes from the WireGuard
 						// interface so the Stats panel has real per-protocol data.
@@ -256,6 +262,16 @@ func (wp *WireGuardPanel) onDeleteProfile(row *WireGuardRow) {
 		if conn != nil && conn.Status == wireguard.StatusConnected {
 			if err := wp.provider.Disconnect(context.Background(), row.profile); err != nil {
 				logger.LogWarn("WireGuard: Disconnect before delete failed: %v", err)
+			} else {
+				// Drop the cross-protocol registry entry and restore shared
+				// security (kill switch/DNS/IPv6) if no tunnel remains, matching
+				// the panel disconnect path. Without this the deleted profile's
+				// StatusConnected entry keeps hasOtherActiveTunnel blocking new
+				// connects and the firewall stays armed.
+				if ctrl := wp.host.VPNManager(); ctrl != nil {
+					ctrl.UnregisterConnection(row.profile.ID())
+					ctrl.TeardownTunnelSecurity()
+				}
 			}
 		}
 

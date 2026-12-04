@@ -505,6 +505,7 @@ func (m *Manager) InitTrustManagement() error {
 		ProviderRegistry: m.providerRegistry,
 		KillSwitchCtrl:   m.killSwitch,
 		ConnectionLister: m,
+		CrossProtocol:    m,
 	})
 	if err != nil {
 		return err

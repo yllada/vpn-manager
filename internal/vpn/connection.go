@@ -751,11 +751,10 @@ func (m *Manager) monitorDaemonConnection(conn *Connection) {
 						ProfileID: profileID,
 					})
 
-					// Clean up
-					m.mu.Lock()
-					delete(m.connections, profileID)
-					m.mu.Unlock()
-					m.StopQualityMonitor()
+					// Clean up (drop path): remove the record and tear down the
+					// shared security so an unrequested drop never leaves the
+					// firewall armed behind a tunnel the GUI no longer tracks.
+					m.dropCleanup(profileID)
 					return
 				}
 
@@ -767,11 +766,32 @@ func (m *Manager) monitorDaemonConnection(conn *Connection) {
 	}
 }
 
+// dropCleanup tears down a connection that ended without going through the
+// user's Disconnect path — the daemon reported it down, or the monitor lost
+// track of it (desync). It removes the record from the registry, stops the
+// quality monitor, and runs the shared security teardown (no-op while another
+// tunnel is still active). Guarded by a seam so tests can stub the whole body.
+func (m *Manager) dropCleanup(profileID string) {
+	dropCleanupFn(m, profileID)
+}
+
+// dropCleanupFn is the real body of dropCleanup. Declared as a var so tests
+// can substitute a stub that records the call without triggering the GTK
+// event bus or a daemon RPC.
+var dropCleanupFn = func(m *Manager, profileID string) {
+	m.mu.Lock()
+	delete(m.connections, profileID)
+	m.mu.Unlock()
+	m.StopQualityMonitor()
+	m.mu.Lock()
+	m.teardownTunnelSecurityLocked(0)
+	m.mu.Unlock()
+}
+
 // handleDesync marks a daemon-monitored connection as disconnected after the
 // daemon-status poll kept failing (dead/wedged daemon). It mirrors the
 // "disconnected" path of monitorDaemonConnection: set the status, emit
-// EventConnectionClosed and drop the record from the registry so the UI no
-// longer shows a tunnel that the daemon can no longer confirm.
+// EventConnectionClosed, then drop the record and tear down shared security.
 func (m *Manager) handleDesync(conn *Connection, err error) {
 	logger.LogWarn("vpn", "Daemon desync: assuming %s disconnected: %v", conn.Profile.Name, err)
 
@@ -785,11 +805,11 @@ func (m *Manager) handleDesync(conn *Connection, err error) {
 		ProfileID: profileID,
 	})
 
-	m.mu.Lock()
-	delete(m.connections, profileID)
-	m.mu.Unlock()
-
-	m.StopQualityMonitor()
+	// Remove from the registry and tear down shared security (kill switch/
+	// DNS/IPv6) if this was the last tunnel. Before the fix this branch only
+	// deleted the record, so a dead daemon left the firewall armed with no
+	// tunnel behind it.
+	m.dropCleanup(profileID)
 }
 
 // isAuthFailure reports whether a daemon-reported LastError indicates an

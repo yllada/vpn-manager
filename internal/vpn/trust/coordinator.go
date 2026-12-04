@@ -55,6 +55,16 @@ type ConnectionLister interface {
 	ListActiveProfileIDs() []string
 }
 
+// CrossProtocolConnectionLister exposes the full cross-protocol connection view
+// and its registry. Auto-connect uses it to refuse to start a second tunnel
+// and to record the one it starts. Callers must not hold the vpn.Manager lock
+// when invoking these (event handlers run on the bus goroutine; the Manager
+// emits events only after releasing m.mu).
+type CrossProtocolConnectionLister interface {
+	ActiveConnections() []vpntypes.ActiveConnection
+	RegisterConnection(vpntypes.ActiveConnection)
+}
+
 // =============================================================================
 // COORDINATOR CONFIG
 // =============================================================================
@@ -66,6 +76,9 @@ type CoordinatorConfig struct {
 	ProviderRegistry ProviderRegistry
 	KillSwitchCtrl   KillSwitchControl
 	ConnectionLister ConnectionLister
+	// CrossProtocol is optional; when nil the auto-connect gate and registry
+	// update for WireGuard/Tailscale are skipped.
+	CrossProtocol CrossProtocolConnectionLister
 }
 
 // =============================================================================
@@ -87,6 +100,7 @@ type Coordinator struct {
 	providerRegistry ProviderRegistry
 	killSwitchCtrl   KillSwitchControl
 	connectionLister ConnectionLister
+	crossProtocol    CrossProtocolConnectionLister
 
 	mu sync.RWMutex
 }
@@ -108,6 +122,7 @@ func NewCoordinator(cfg CoordinatorConfig) (*Coordinator, error) {
 		providerRegistry: cfg.ProviderRegistry,
 		killSwitchCtrl:   cfg.KillSwitchCtrl,
 		connectionLister: cfg.ConnectionLister,
+		crossProtocol:    cfg.CrossProtocol,
 	}, nil
 }
 
@@ -369,8 +384,43 @@ func (c *Coordinator) connectViaProvider(ctx context.Context, providerType vpnty
 		return fmt.Errorf("profile %s not found", profileID)
 	}
 
+	// Refuse to start this tunnel while another protocol is already up or
+	// starting: trust auto-connect must honor the same single-tunnel rule the
+	// UI gate enforces (otherwise an untrusted-network switch would leave two
+	// tunnels running). A same-protocol entry is skipped: provider.Connect
+	// itself decides whether the tunnel is already up.
+	if c.crossProtocol != nil {
+		for _, active := range c.crossProtocol.ActiveConnections() {
+			if active.Protocol == string(providerType) {
+				continue
+			}
+			if active.Status == vpntypes.StatusConnected || active.Status == vpntypes.StatusConnecting {
+				return fmt.Errorf("another tunnel is already active (%s); skipping auto-connect of %s", active.Protocol, profileID)
+			}
+		}
+	}
+
 	// Connect via provider (no auth needed for Tailscale/WireGuard auto-connect)
-	return provider.Connect(ctx, targetProfile, vpntypes.AuthInfo{})
+	if err := provider.Connect(ctx, targetProfile, vpntypes.AuthInfo{}); err != nil {
+		return err
+	}
+
+	// Register the new tunnel so other panels and the mutual-exclusion gate can
+	// see it. Tailscale uses the protocol constant as its registry id (single
+	// shared account); WireGuard uses the profile id.
+	if c.crossProtocol != nil {
+		id := profileID
+		if providerType == vpntypes.ProtocolTailscale {
+			id = vpntypes.ProtocolTailscale
+		}
+		c.crossProtocol.RegisterConnection(vpntypes.ActiveConnection{
+			ID:       id,
+			Protocol: string(providerType),
+			Name:     profileID,
+			Status:   vpntypes.StatusConnected,
+		})
+	}
+	return nil
 }
 
 // connectOpenVPN connects using the OpenVPN profile manager.

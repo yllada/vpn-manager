@@ -137,9 +137,18 @@ func MeasureLatency(serverAddr string, port int, timeout time.Duration) (time.Du
 	return elapsed, nil
 }
 
-// MeasureLatencyWithFallback tries TCP latency measurement first, then falls back
-// to multiple common ports if the primary fails.
+// MeasureLatencyWithFallback measures TCP latency to the VPN server. If the
+// address already carries a port (e.g. a WireGuard endpoint "host:51820"), it
+// dials that port directly — otherwise the common-port fallback below would
+// never reach it and report a false "Poor". A bare host (no port, the OpenVPN
+// case) still probes the common ports.
 func MeasureLatencyWithFallback(serverAddr string, timeout time.Duration) (time.Duration, error) {
+	if host, port, err := net.SplitHostPort(serverAddr); err == nil {
+		if p, perr := strconv.Atoi(port); perr == nil {
+			return MeasureLatency(host, p, timeout)
+		}
+	}
+
 	// Try common ports in order of preference
 	ports := []int{443, 80, 53}
 
