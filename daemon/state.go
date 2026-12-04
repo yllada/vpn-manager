@@ -120,6 +120,8 @@ func (s *State) Snapshot() StateSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return StateSnapshot{
+		KillSwitch:     s.killSwitch,
+		DNSProtection:  s.dnsProtection,
 		IPv6Protection: s.ipv6Protection,
 		SplitTunnel:    s.splitTunnel,
 		LANGateway:     s.lanGateway,

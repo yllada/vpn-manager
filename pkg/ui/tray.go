@@ -937,7 +937,9 @@ func (t *TrayIndicator) ConnectFromTray(profile *profilepkg.Profile, username, p
 		})
 		return
 	}
-	body()
+	if err := body(); err != nil {
+		logger.LogError("tray", "Tray connect failed: %v", err)
+	}
 }
 
 // monitorConnection monitors VPN connection state.
