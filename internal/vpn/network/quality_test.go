@@ -14,13 +14,17 @@ func startListener(t *testing.T) (host, port string, accept func() bool) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	t.Cleanup(func() { ln.Close() })
+	t.Cleanup(func() {
+		if err := ln.Close(); err != nil {
+			t.Errorf("close listener: %v", err)
+		}
+	})
 	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
 	got := make(chan struct{}, 1)
 	go func() {
 		conn, err := ln.Accept()
 		if err == nil {
-			conn.Close()
+			_ = conn.Close()
 			got <- struct{}{}
 		}
 	}()

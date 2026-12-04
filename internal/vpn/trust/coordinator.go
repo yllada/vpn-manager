@@ -55,12 +55,6 @@ type ConnectionLister interface {
 	ListActiveProfileIDs() []string
 }
 
-// crossProtocolRegistrar is the write half of the cross-protocol registry, kept
-// as a seam so tests can record registrations without the Manager type.
-type crossProtocolRegistrar interface {
-	RegisterConnection(vpntypes.ActiveConnection)
-}
-
 // CrossProtocolConnectionLister exposes the full cross-protocol connection view
 // and its registry. Auto-connect uses it to refuse to start a second tunnel
 // and to record the one it starts. Callers must not hold the vpn.Manager lock
