@@ -206,6 +206,9 @@ func (m *Manager) Disconnect(profileID string) error {
 			summary.Duration.Round(time.Second))
 	}
 
+	// Stop connection-quality measurement (M3).
+	m.StopQualityMonitor()
+
 	delete(m.connections, profileID)
 
 	logger.LogDebug("vpn", "Disconnected from %s", profileID)
@@ -483,6 +486,10 @@ func (m *Manager) runPostConnectionFeatures(conn *Connection) {
 
 	// Stats Collection
 	m.StartStatsCollection(conn.Profile.ID, vpntypes.ProviderOpenVPN, tunIface, vpnServerIP)
+
+	// Connection quality (M3): live latency toward the real VPN server endpoint
+	// for the stats panel. No-op when already measuring the same target.
+	m.StartQualityMonitor(tunIface, vpnServerIP)
 }
 
 // enablePostConnectionFeatures enables kill switch, split tunneling, and stats
@@ -707,7 +714,20 @@ func (m *Manager) monitorDaemonConnection(conn *Connection) {
 					}
 					lockIface := conn.tunIface
 					lockServer := conn.serverIP
+					// Snapshot the auth-failure callback (M7): when the daemon reports an
+					// authentication failure on a profile that was not configured for OTP,
+					// fire it so the UI can prompt for an OTP token and retry with
+					// RequiresOTP enabled. The callback was wired at connect time but
+					// previously never invoked, leaving the "intelligent OTP fallback" dead.
+					authFailed := conn.onAuthFailed
+					authProfile := conn.Profile
+					authProfileRequiresOTP := authProfile.RequiresOTP
 					conn.mu.Unlock()
+
+					if status.Status == "error" && authFailed != nil &&
+						!authProfileRequiresOTP && isAuthFailure(status.LastError) {
+						authFailed(authProfile, true)
+					}
 
 					// Network lock: an established tunnel dropped without the user
 					// asking to disconnect. In Auto mode the kill switch stays out
@@ -735,6 +755,7 @@ func (m *Manager) monitorDaemonConnection(conn *Connection) {
 					m.mu.Lock()
 					delete(m.connections, profileID)
 					m.mu.Unlock()
+					m.StopQualityMonitor()
 					return
 				}
 
@@ -767,6 +788,16 @@ func (m *Manager) handleDesync(conn *Connection, err error) {
 	m.mu.Lock()
 	delete(m.connections, profileID)
 	m.mu.Unlock()
+
+	m.StopQualityMonitor()
+}
+
+// isAuthFailure reports whether a daemon-reported LastError indicates an
+// authentication failure (as opposed to a TLS or route error). It drives the
+// intelligent OTP fallback (M7).
+func isAuthFailure(lastError string) bool {
+	return strings.Contains(strings.ToLower(lastError), "authentication failed") ||
+		strings.Contains(lastError, "AUTH_FAILED")
 }
 
 // handleConnectionError handles connection errors

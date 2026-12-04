@@ -101,14 +101,18 @@ func (sp *StatsPanel) updateCurrentSession() {
 
 // updateQualityIndicator updates the connection quality display.
 func (sp *StatsPanel) updateQualityIndicator() {
-	if sp.qualityMonitor == nil {
-		// No quality monitor - show unknown state
+	var qm *network.QualityMonitor
+	if ctrl := sp.host.VPNManager(); ctrl != nil {
+		qm = ctrl.QualityMonitor()
+	}
+	if qm == nil {
+		// No live quality monitor yet (M3) - show unknown state.
 		sp.qualityBar.SetValue(50)
 		sp.qualityStatusRow.SetSubtitle("Unknown")
 		return
 	}
 
-	metrics := sp.qualityMonitor.GetMetrics()
+	metrics := qm.GetMetrics()
 
 	// Map quality status to value
 	var value float64

@@ -110,3 +110,28 @@ func TestConnection_GetStatus(t *testing.T) {
 		t.Errorf("GetStatus() = %v, want %v", conn.GetStatus(), StatusConnected)
 	}
 }
+
+// TestIsAuthFailure pins the M7 trigger: the OTP fallback must fire only on an
+// authentication failure, not on TLS/timeout/network errors (which would prompt
+// for an OTP when none is configured).
+func TestIsAuthFailure(t *testing.T) {
+	tests := []struct {
+		name      string
+		lastError string
+		want      bool
+	}{
+		{"daemon auth failure string", "Authentication failed", true},
+		{"openvpn AUTH_FAILED token", "AUTH_FAILED", true},
+		{"embedded auth failure", "connect failed: AUTH_FAILED (3)", true},
+		{"tls failure is not auth", "TLS handshake failed", false},
+		{"timeout is not auth", "operation timed out", false},
+		{"empty is not auth", "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isAuthFailure(tc.lastError); got != tc.want {
+				t.Errorf("isAuthFailure(%q) = %v, want %v", tc.lastError, got, tc.want)
+			}
+		})
+	}
+}
