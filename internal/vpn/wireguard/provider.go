@@ -5,6 +5,7 @@ package wireguard
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 
 	"os"
@@ -195,14 +196,14 @@ func (p *Provider) Connect(ctx context.Context, profile vpntypes.VPNProfile, aut
 	// result of the daemon's wg-quick up — not nil. This is what lets the UI
 	// register the connection as connected only after the tunnel is confirmed
 	// up (previously a failed wg-quick up left a ghost registry entry).
-	p.runConnection(ctx, conn)
-
-	if status := conn.GetStatus(); status != StatusConnected {
-		errStr := conn.LastError
-		if errStr == "" {
-			errStr = "wireguard connection failed"
-		}
-		return fmt.Errorf("%s", errStr)
+	err := p.runConnection(ctx, conn)
+	if err != nil {
+		// Do not leave a ghost record behind: the panel reads the provider map
+		// for its row subtitle, so a StatusError entry would render "Error"
+		// on a profile that was never up and block a later connect via the
+		// ErrAlreadyConnected check above.
+		delete(p.connections, profile.ID())
+		return err
 	}
 	return nil
 }
@@ -214,8 +215,11 @@ var daemonAvailableFn = daemon.IsDaemonAvailable
 
 // runConnection manages the WireGuard connection lifecycle. It is invoked
 // synchronously from Connect so the daemon's wg-quick up result is reflected
-// in conn.Status before Connect returns (see Connect).
-func (p *Provider) runConnection(ctx context.Context, conn *Connection) {
+// in conn.Status before Connect returns (see Connect). It returns the error
+// from the daemon call (or a sentinel when the daemon is unavailable); on
+// failure it also records the reason on conn.LastError so callers can surface
+// it to the user.
+func (p *Provider) runConnection(ctx context.Context, conn *Connection) error {
 	logger.LogDebug("wireguard", "Connecting to %s...", conn.Profile.Name())
 
 	configPath := conn.Profile.ConfigPath
@@ -227,7 +231,7 @@ func (p *Provider) runConnection(ctx context.Context, conn *Connection) {
 		conn.Status = StatusError
 		conn.LastError = "vpn-managerd daemon is not running"
 		conn.mu.Unlock()
-		return
+		return errors.New(conn.LastError)
 	}
 
 	client := &daemon.WireGuardClient{}
@@ -247,7 +251,7 @@ func (p *Provider) runConnection(ctx context.Context, conn *Connection) {
 		conn.Status = StatusError
 		conn.LastError = fmt.Sprintf("Failed to connect: %v", err)
 		conn.mu.Unlock()
-		return
+		return err
 	}
 
 	logger.LogDebug("wireguard", "Connected successfully to %s via daemon", conn.Profile.Name())
@@ -282,6 +286,7 @@ func (p *Provider) runConnection(ctx context.Context, conn *Connection) {
 	resilience.SafeGoWithName("wireguard-monitor", func() {
 		p.monitorConnection(ctx, conn)
 	})
+	return nil
 }
 
 // SetOnEstablished registers the hook fired once the tunnel is confirmed up.

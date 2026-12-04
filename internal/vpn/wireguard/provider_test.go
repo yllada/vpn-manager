@@ -966,11 +966,10 @@ func TestConnectReturnsErrorWhenTunnelFails(t *testing.T) {
 		t.Fatal("Connect returned nil for a failed tunnel; want non-nil error")
 	}
 
-	conn, exists := p.connections[profile.ID()]
-	if !exists {
-		t.Fatal("connection not recorded after Connect")
-	}
-	if status := conn.GetStatus(); status != StatusError {
-		t.Errorf("connection status = %v, want StatusError after failed connect", status)
+	// A failed connect must not leave a ghost entry behind: the panel reads
+	// the provider map for its row subtitle, so a stale StatusError record
+	// would render "Error" on a never-up profile (S6).
+	if _, exists := p.connections[profile.ID()]; exists {
+		t.Error("connection still recorded after failed Connect; want it removed")
 	}
 }
