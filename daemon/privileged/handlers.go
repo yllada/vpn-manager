@@ -161,10 +161,13 @@ func KillSwitchDisableHandler(state *daemon.State) daemon.HandlerFunc {
 	return func(ctx *daemon.HandlerContext) (any, error) {
 		ctx.Logger.Printf("Disabling kill switch")
 
-		// Execute actual firewall cleanup
+		// Execute actual firewall cleanup. If this fails the block rules may
+		// still be live, so surface the error and leave the state as-is: a
+		// best-effort "off" here would let the client report the kill switch
+		// disabled while traffic is still being blocked.
 		if err := fwDisableKS(); err != nil {
-			ctx.Logger.Printf("Warning: kill switch disable had errors: %v", err)
-			// Continue anyway - best effort cleanup
+			ctx.Logger.Printf("kill switch disable failed; leaving state enabled: %v", err)
+			return nil, fmt.Errorf("kill switch disable failed: %w", err)
 		}
 
 		// Update state. Replace the whole record so the stale Mode/VPNIface from
