@@ -3,11 +3,14 @@
 package trust
 
 import (
+	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/yllada/vpn-manager/internal/eventbus"
 	"github.com/yllada/vpn-manager/internal/vpn/profile"
+	vpntypes "github.com/yllada/vpn-manager/internal/vpn/types"
 )
 
 // =============================================================================
@@ -44,6 +47,173 @@ type fakeProfileProvider struct {
 
 func (f *fakeProfileProvider) GetProfile(id string) (*profile.Profile, error) {
 	return f.prof, nil
+}
+
+// ---------------------------------------------------------------------------
+// Fakes for connectViaProvider gate tests (S3)
+// ---------------------------------------------------------------------------
+
+// fakeProfile implements vpntypes.VPNProfile minimally.
+type fakeProfile struct{ id string }
+
+func (p fakeProfile) ID() string                     { return p.id }
+func (p fakeProfile) Name() string                   { return p.id }
+func (p fakeProfile) Type() vpntypes.VPNProviderType { return vpntypes.ProtocolWireGuard }
+func (p fakeProfile) IsConnected() bool              { return false }
+func (p fakeProfile) CreatedAt() time.Time           { return time.Time{} }
+func (p fakeProfile) LastUsed() time.Time            { return time.Time{} }
+func (p fakeProfile) AutoConnect() bool              { return false }
+
+// fakeVPNProvider implements vpntypes.VPNProvider minimally.
+type fakeVPNProvider struct {
+	mu       sync.Mutex
+	connects int
+}
+
+func (f *fakeVPNProvider) Type() vpntypes.VPNProviderType { return vpntypes.ProtocolWireGuard }
+func (f *fakeVPNProvider) Name() string                   { return "fake" }
+func (f *fakeVPNProvider) IsAvailable() bool              { return true }
+func (f *fakeVPNProvider) Version() (string, error)       { return "1", nil }
+func (f *fakeVPNProvider) Connect(ctx context.Context, p vpntypes.VPNProfile, a vpntypes.AuthInfo) error {
+	f.mu.Lock()
+	f.connects++
+	f.mu.Unlock()
+	return nil
+}
+func (f *fakeVPNProvider) Disconnect(ctx context.Context, p vpntypes.VPNProfile) error { return nil }
+func (f *fakeVPNProvider) Status(ctx context.Context) (*vpntypes.ProviderStatus, error) {
+	return nil, nil
+}
+func (f *fakeVPNProvider) GetProfiles(ctx context.Context) ([]vpntypes.VPNProfile, error) {
+	return []vpntypes.VPNProfile{fakeProfile{id: "wg-x"}}, nil
+}
+func (f *fakeVPNProvider) SupportsFeature(feature vpntypes.ProviderFeature) bool { return false }
+
+func (f *fakeVPNProvider) connectCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.connects
+}
+
+// fakeProviderRegistry returns the wired provider for the asked type.
+type fakeProviderRegistry struct {
+	providers map[vpntypes.VPNProviderType]vpntypes.VPNProvider
+}
+
+func (f *fakeProviderRegistry) Get(t vpntypes.VPNProviderType) (vpntypes.VPNProvider, bool) {
+	p, ok := f.providers[t]
+	return p, ok
+}
+
+// fakeCrossProtocol records ActiveConnections list + RegisterConnection calls.
+type fakeCrossProtocol struct {
+	mu        sync.Mutex
+	list      []vpntypes.ActiveConnection
+	registerd []vpntypes.ActiveConnection
+}
+
+func (f *fakeCrossProtocol) ActiveConnections() []vpntypes.ActiveConnection {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]vpntypes.ActiveConnection(nil), f.list...)
+}
+
+func (f *fakeCrossProtocol) RegisterConnection(c vpntypes.ActiveConnection) {
+	f.mu.Lock()
+	f.registerd = append(f.registerd, c)
+	f.mu.Unlock()
+}
+
+func TestCoordinatorConnectViaProviderGate(t *testing.T) {
+	tests := []struct {
+		name         string
+		providerType vpntypes.VPNProviderType
+		active       []vpntypes.ActiveConnection
+		wantConnect  bool
+		wantRegister int
+	}{
+		{
+			name:         "no active tunnel allows connect",
+			providerType: vpntypes.ProtocolWireGuard,
+			active:       nil,
+			wantConnect:  true,
+			wantRegister: 1,
+		},
+		{
+			name:         "another protocol connected blocks connect",
+			providerType: vpntypes.ProtocolWireGuard,
+			active: []vpntypes.ActiveConnection{{
+				ID: string(vpntypes.ProtocolTailscale), Protocol: string(vpntypes.ProtocolTailscale), Status: vpntypes.StatusConnected,
+			}},
+			wantConnect:  false,
+			wantRegister: 0,
+		},
+		{
+			name:         "same protocol entry does not block (provider handles no-op)",
+			providerType: vpntypes.ProtocolWireGuard,
+			active: []vpntypes.ActiveConnection{{
+				ID: "wg-old", Protocol: string(vpntypes.ProtocolWireGuard), Status: vpntypes.StatusConnected,
+			}},
+			wantConnect:  true,
+			wantRegister: 1,
+		},
+		{
+			name:         "another protocol connecting blocks connect",
+			providerType: vpntypes.ProtocolTailscale,
+			active: []vpntypes.ActiveConnection{{
+				ID: "wg-x", Protocol: string(vpntypes.ProtocolWireGuard), Status: vpntypes.StatusConnecting,
+			}},
+			wantConnect:  false,
+			wantRegister: 0,
+		},
+		{
+			name:         "disconnected other protocol does not block",
+			providerType: vpntypes.ProtocolWireGuard,
+			active: []vpntypes.ActiveConnection{{
+				ID: string(vpntypes.ProtocolTailscale), Protocol: string(vpntypes.ProtocolTailscale), Status: vpntypes.StatusDisconnected,
+			}},
+			wantConnect:  true,
+			wantRegister: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cross := &fakeCrossProtocol{list: tt.active}
+			provider := &fakeVPNProvider{}
+			coord := &Coordinator{
+				providerRegistry: &fakeProviderRegistry{providers: map[vpntypes.VPNProviderType]vpntypes.VPNProvider{
+					vpntypes.ProtocolWireGuard: provider,
+					vpntypes.ProtocolTailscale: provider,
+				}},
+				crossProtocol: cross,
+			}
+
+			err := coord.connectViaProvider(context.Background(), tt.providerType, "wg-x", &NetworkInfo{SSID: "x"})
+
+			if tt.wantConnect {
+				if err != nil {
+					t.Fatalf("connectViaProvider error = %v; want nil", err)
+				}
+				if provider.connectCount() != 1 {
+					t.Errorf("provider.Connect calls = %d, want 1", provider.connectCount())
+				}
+				if len(cross.registerd) != tt.wantRegister {
+					t.Errorf("RegisterConnection calls = %d, want %d", len(cross.registerd), tt.wantRegister)
+				}
+			} else {
+				if err == nil {
+					t.Fatalf("connectViaProvider error = nil, want refusal (another tunnel active)")
+				}
+				if provider.connectCount() != 0 {
+					t.Errorf("provider.Connect calls = %d, want 0 (blocked by gate)", provider.connectCount())
+				}
+				if len(cross.registerd) != 0 {
+					t.Errorf("RegisterConnection calls = %d, want 0 (blocked by gate)", len(cross.registerd))
+				}
+			}
+		})
+	}
 }
 
 // =============================================================================
