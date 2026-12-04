@@ -5,6 +5,28 @@ All notable changes to VPN Manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.8.0] - 2026-12-04
+### Added
+- **Kill switch, DNS and IPv6 protection for all tunnel protocols (C1).** Security protections previously only armed for OpenVPN. WireGuard and Tailscale connections now enable the kill switch, DNS redirect and IPv6 block on their own interface (`wg0`/`tailscale0`), and symmetrically restore them on disconnect.
+- **Cross-protocol single-tunnel guard (H1).** Connecting a second tunnel while another is active is now refused at the domain layer (`VPN-009`) with a friendly hint, and the tray quick-connect routes through the same exclusivity flow as the panels.
+- **Real statistics for WireGuard and connection quality (M3/M4).** The stats panel now shows live throughput for WireGuard (via the kernel interface counters) and a functional quality indicator instead of the previously hardcoded 50% bar.
+- **Two-factor/OTP fallback flow (M7).** Failed OpenVPN authentication with an active OTP hint now prompts for a fresh code instead of dead-ending.
+- **Stats retention cleanup (M8).** Session stats older than 90 days are pruned at startup.
+- **Behavioral tests for previously uncovered packages (L1):** `atomicfile` (atomicity, concurrent write/read), `apptunnel` validation (both client and daemon side), `stats` repository timestamp round-trip.
+- **CI runs the race detector on pushes to `main`/`develop` as well as PRs (L3).**
+
+### Fixed
+- **WireGuard ghost connection (H3).** `Provider.Connect` is now synchronous: if `wg-quick up` fails, the UI gets the real error and the profile is not registered as connected.
+- **Stale daemon state reported to the GUI (M5).** `state.get` no longer mirrors dead OpenVPN/WireGuard connection maps; the kill-switch mode is propagated so the hero badge matches reality.
+- **IPv6 protection lost across daemon restarts (M6).** The original sysctl values are persisted under `/var/lib/vpn-manager/ipv6-protection.state` and restored on reconnect, so `disable_ipv6` no longer stays stuck after a daemon restart.
+- **Duplicate auto-reconnect storms (M1).** The health checker's auto-reconnect is now guarded by an in-flight flag; repeated unhealthy ticks schedule a single reconnect instead of racing.
+- **Daemon crash on handler panic (M2).** A panicking RPC handler is now recovered, logged with the caller's uid/pid, and answered as a JSON-RPC error instead of taking the daemon down.
+- **Unbounded `nmcli connection up/down` (L2).** NetworkManager connect/disconnect calls now run under a 60-second context so a hung NM can no longer stall the connect flow.
+
+### Changed
+- **Removed dead code (H2, L5).** The GUI-side kill-switch reboot-recovery mechanism (state file, `--recover-killswitch`, systemd helper) never worked in production and is gone; dead UI symbols and the `Threats: Soon` placeholder were removed. The daemon-side kill switch is unchanged.
+- **`state.get` public-scope assumption documented (L4).** The daemon socket group remains the authorization boundary; the snapshot contract is now documented in `daemon/server.go`.
+
 ## [2.7.1] - 2026-12-02
 ### Fixed
 - **Tray icon on Quickshell/Omarchy hosts.** The system tray icon rendered as a missing-image placeholder because Quickshell resolves `IconName` via `QIcon::fromTheme` and builds a flat path from `IconThemePath`, ignoring the freedesktop theme hierarchy. Tray SVGs are now installed into the user icon theme (`~/.local/share/icons/hicolor/scalable/apps/`) and `IconThemePath` is no longer published; the `IconPixmap` fallback is unchanged. Existing `hicolor/index.theme` files are left untouched.
