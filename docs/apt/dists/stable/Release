@@ -5,10 +5,10 @@ Codename: stable
 Architectures: amd64
 Components: main
 Description: VPN Manager APT Repository
-Date: Fri, 04 Dec 2026 15:36:23 +0000
+Date: Fri, 04 Dec 2026 19:33:29 +0000
 MD5Sum:
- 68229060e5d61fff493caba3a66dcd7e 942 main/binary-amd64/Packages
- 67d1a57220e818e2e7f2c11841234299 628 main/binary-amd64/Packages.gz
+ cd6d1f096b76bc5b75a7869d38d68426 942 main/binary-amd64/Packages
+ 1cccea5444928fe24c1df8f315421f5a 630 main/binary-amd64/Packages.gz
 SHA256:
- 32a5113261c5f790aaed8bf086ae3039299cd877959d6458314168eb8035accd 942 main/binary-amd64/Packages
- 91a8a4529ba2cd25fd78c8a018a8889938d93dbd3a1ca81df1dc83375f357d94 628 main/binary-amd64/Packages.gz
+ 2f3ff27ed7eae74b75654fb75cc8d6aea8a26a7521172098864d14e6dd3f3fee 942 main/binary-amd64/Packages
+ 3504ce0522248b270e76300f6305b12633b22a789f5aca4fee1502340d790b66 630 main/binary-amd64/Packages.gz
