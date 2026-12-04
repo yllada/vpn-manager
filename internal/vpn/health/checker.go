@@ -278,8 +278,12 @@ func (c *Checker) testConnectivity(conn *ConnectionInfo) (time.Duration, error) 
 
 // attemptReconnect attempts to reconnect a failed connection.
 // Takes profileID and fetches connection/health inside under proper lock protection.
+// It claims the in-flight Reconnecting slot (M1) for the whole operation and
+// releases it idempotently on every return, so concurrent reconnects for the
+// same profile are impossible and a retry can claim a fresh slot.
 func (c *Checker) attemptReconnect(profileID string) {
-	// Fetch connection and health under lock
+	// Claim the in-flight reconnect slot under lock. If another reconnect is
+	// already running for this profile, drop this duplicate.
 	c.mu.Lock()
 	health, healthExists := c.connectionHealth[profileID]
 	if !healthExists {
@@ -287,6 +291,25 @@ func (c *Checker) attemptReconnect(profileID string) {
 		logger.LogWarn("No health record found for profile %s during reconnect", profileID)
 		return
 	}
+	if health.Reconnecting {
+		c.mu.Unlock()
+		logger.LogDebug("Reconnect already in flight for %s; skipping duplicate", profileID)
+		return
+	}
+	health.Reconnecting = true
+	released := false
+	releaseReconnect := func() {
+		if released {
+			return
+		}
+		released = true
+		c.mu.Lock()
+		if h, ok := c.connectionHealth[profileID]; ok {
+			h.Reconnecting = false
+		}
+		c.mu.Unlock()
+	}
+	defer releaseReconnect()
 
 	if c.config.MaxReconnectAttempts > 0 && health.ReconnectAttempts >= c.config.MaxReconnectAttempts {
 		c.mu.Unlock()
@@ -398,6 +421,10 @@ func (c *Checker) attemptReconnect(profileID string) {
 		c.mu.Unlock()
 
 		if canRetry {
+			// Release the in-flight slot BEFORE scheduling the retry so the new
+			// attempt can claim a fresh slot (M1); otherwise the retry would see
+			// Reconnecting still true and drop itself.
+			releaseReconnect()
 			// Schedule another attempt
 			pid := profileID
 			resilience.SafeGoWithName("health-reconnect-retry", func() {
