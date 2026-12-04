@@ -144,8 +144,8 @@ func TestState(t *testing.T) {
 		t.Errorf("VPNIface = %q, want %q", ks.VPNIface, "wg0")
 	}
 
-	// Test SetKillSwitchEnabled
-	state.SetKillSwitchEnabled(false)
+	// Test SetKillSwitch
+	state.SetKillSwitch(KillSwitchState{Enabled: false, Mode: "off"})
 	ks = state.GetKillSwitch()
 	if ks.Enabled {
 		t.Error("kill switch should be disabled")
@@ -159,7 +159,7 @@ func TestStateConcurrency(t *testing.T) {
 	// Writer goroutine
 	go func() {
 		for i := 0; i < 1000; i++ {
-			state.SetKillSwitchEnabled(i%2 == 0)
+			state.SetKillSwitch(KillSwitchState{Enabled: i%2 == 0})
 		}
 		close(done)
 	}()
@@ -294,7 +294,7 @@ func TestServerStateHandler(t *testing.T) {
 	server := NewServer(WithSocketPath(socketPath))
 
 	// Modify state
-	server.State().SetKillSwitchEnabled(true)
+	server.State().SetKillSwitch(KillSwitchState{Enabled: true})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

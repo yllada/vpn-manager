@@ -27,9 +27,10 @@ import (
 
 // Common errors - re-exported from errors package for convenience.
 var (
-	ErrAlreadyConnected = errors.ErrAlreadyConnected
-	ErrNotConnected     = errors.ErrNotConnected
-	ErrConnectionFailed = errors.ErrConnectionFailed
+	ErrAlreadyConnected  = errors.ErrAlreadyConnected
+	ErrOtherTunnelActive = errors.ErrOtherTunnelActive
+	ErrNotConnected      = errors.ErrNotConnected
+	ErrConnectionFailed  = errors.ErrConnectionFailed
 )
 
 // ConnectionStatus is an alias for vpntypes.ConnectionStatus.
@@ -92,7 +93,9 @@ type Manager struct {
 	killSwitch       *security.KillSwitch
 	appTunnel        *tunnel.AppTunnel
 	providerRegistry *vpntypes.ProviderRegistry
-	nmBackend        *network.NMBackend // NetworkManager backend for system VPN icon
+	nmBackend        *network.NMBackend      // NetworkManager backend for system VPN icon
+	qualityMonitor   *network.QualityMonitor // M3: live connection-quality measurement
+	qualityMu        sync.Mutex              // Guards qualityMonitor (created on connect, stopped on disconnect)
 
 	// Security features
 	dnsProtection  *security.DNSProtection
@@ -136,6 +139,10 @@ func NewManager() (*Manager, error) {
 		logger.LogWarn("vpn", "Failed to initialize stats manager: %v (traffic statistics will be unavailable)", err)
 	} else {
 		m.statsManager = statsManager
+		// M8: enforce retention on startup so old traffic records are pruned.
+		if err := statsManager.Cleanup(stats.DefaultRetentionDays); err != nil {
+			logger.LogWarn("vpn", "Failed to prune old stats records: %v", err)
+		}
 	}
 
 	// Register shutdown hooks
@@ -195,6 +202,12 @@ func (m *Manager) registerShutdownHooks() {
 			logger.LogInfo("Shutdown: Closing stats manager")
 			return m.statsManager.Close()
 		}
+		return nil
+	})
+
+	// Stop connection-quality measurement (M3).
+	sm.Register("quality-stop", shutdown.PriorityLow, func(ctx context.Context) error {
+		m.StopQualityMonitor()
 		return nil
 	})
 }
@@ -408,6 +421,46 @@ func (m *Manager) StartStatsCollection(profileID string, providerType vpntypes.V
 		return ""
 	}
 	return sessionID
+}
+
+// StartQualityMonitor begins live connection-quality measurement for a
+// confirmed tunnel (M3). It replaces any in-flight monitor, so reconnecting
+// with a new server or interface never leaks the previous loop. The monitor
+// measures TCP-dial latency to serverAddr (empty = interface/bandwidth only)
+// and byte throughput on vpnIface; the Stats panel reads the latest metrics
+// through QualityMonitor().
+func (m *Manager) StartQualityMonitor(vpnIface, serverAddr string) {
+	m.qualityMu.Lock()
+	defer m.qualityMu.Unlock()
+
+	if m.qualityMonitor != nil {
+		m.qualityMonitor.Stop()
+	}
+	m.qualityMonitor = network.NewQualityMonitor(vpnIface, serverAddr, network.DefaultQualityInterval)
+	if err := m.qualityMonitor.Start(); err != nil {
+		logger.LogWarn("quality", "Failed to start quality monitor: %v", err)
+		m.qualityMonitor = nil
+	}
+}
+
+// QualityMonitor returns the live quality monitor for the active tunnel, or
+// nil when no tunnel is up (M3). The Stats panel uses this to render real
+// connection-quality data instead of the dead 50% placeholder.
+func (m *Manager) QualityMonitor() *network.QualityMonitor {
+	m.qualityMu.Lock()
+	defer m.qualityMu.Unlock()
+	return m.qualityMonitor
+}
+
+// StopQualityMonitor halts the live quality monitor, if any (M3).
+func (m *Manager) StopQualityMonitor() {
+	m.qualityMu.Lock()
+	defer m.qualityMu.Unlock()
+
+	if m.qualityMonitor != nil {
+		m.qualityMonitor.Stop()
+		m.qualityMonitor = nil
+	}
 }
 
 // StopStatsCollection ends traffic statistics collection.

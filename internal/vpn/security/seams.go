@@ -1,16 +1,15 @@
 // Package security — test seams.
 //
 // This file collects the package's indirection points for privileged-daemon
-// calls and root-owned state paths. Production values are the real daemon
-// clients and the /var/lib paths; tests substitute them so the client-side
-// state machines (kill switch, DNS protection, IPv6 protection) can be pinned
-// without a running vpn-managerd, without root, and without touching the real
-// firewall. Production code never reassigns these vars.
+// calls. Production values are the real daemon clients; tests substitute them
+// so the client-side state machines (kill switch, DNS protection, IPv6
+// protection) can be pinned without a running vpn-managerd, without root, and
+// without touching the real firewall. Production code never reassigns these
+// vars.
 package security
 
 import (
 	"github.com/yllada/vpn-manager/internal/daemon"
-	"github.com/yllada/vpn-manager/internal/paths"
 )
 
 var (
@@ -33,9 +32,4 @@ var (
 	// IPv6 protection daemon operations.
 	ipv6Enable  = func(p daemon.IPv6EnableParams) error { return (&daemon.IPv6ProtectionClient{}).Enable(p) }
 	ipv6Disable = func() error { return (&daemon.IPv6ProtectionClient{}).Disable() }
-
-	// Root-owned state persistence paths (under /var/lib/vpn-manager).
-	killSwitchStatePath = paths.KillSwitchStatePath
-	dnsStatePath        = paths.DNSStatePath
-	ensureStateDir      = paths.EnsureStateDir
 )

@@ -180,6 +180,7 @@ func (tp *TailscalePanel) onConnectClicked() {
 				// Drop our entry from the cross-protocol registry, then update the
 				// tray only if no other VPN is still active.
 				tp.host.VPNManager().UnregisterConnection(vpntypes.ProtocolTailscale)
+				tp.host.VPNManager().TeardownTunnelSecurity()
 				tp.updateTrayIfNoOtherConnections()
 				tp.UpdateStatus()
 			})

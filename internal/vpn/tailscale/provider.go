@@ -41,6 +41,9 @@ func (s AvailabilityState) String() string {
 // Provider implements app.VPNProvider for Tailscale.
 type Provider struct {
 	client *Client
+	// onEstablished fires once a Tailscale connection is confirmed up, so the
+	// host can arm the protocol-agnostic security features for it.
+	onEstablished func(profileID, iface string)
 }
 
 // NewProvider creates a new Tailscale provider.
@@ -142,6 +145,21 @@ func (p *Provider) Version() (string, error) {
 	return p.client.Version()
 }
 
+// SetOnEstablished registers the hook fired after a connection is confirmed up.
+func (p *Provider) SetOnEstablished(fn func(profileID, iface string)) {
+	p.onEstablished = fn
+}
+
+// runEstablished invokes the onEstablished hook (no-op when unset), passing
+// the tunnel's own interface so the host can arm the kill switch / DNS
+// firewall on the right device.
+func (p *Provider) runEstablished(profileID, iface string) {
+	if p.onEstablished == nil {
+		return
+	}
+	p.onEstablished(profileID, iface)
+}
+
 // Connect initiates a Tailscale connection.
 // For Tailscale, this typically means calling `tailscale up` with the
 // appropriate options from the profile.
@@ -165,7 +183,14 @@ func (p *Provider) Connect(ctx context.Context, profile vpntypes.VPNProfile, aut
 		AuthKey:      auth.AuthKey,
 	}
 
-	return p.client.Up(ctx, opts)
+	if err := p.client.Up(ctx, opts); err != nil {
+		return err
+	}
+
+	// The connection is confirmed up: let the host arm the protocol-agnostic
+	// security features (kill switch/DNS/IPv6) for Tailscale too.
+	p.runEstablished(vpntypes.ProtocolTailscale, "tailscale0")
+	return nil
 }
 
 // Disconnect terminates the Tailscale connection.
@@ -291,7 +316,7 @@ func (p *Provider) SupportsFeature(feature vpntypes.ProviderFeature) bool {
 	case vpntypes.FeatureMFA:
 		return true // Via SSO providers
 	case vpntypes.FeatureKillSwitch:
-		return false // Not directly supported
+		return true // Armed on tailscale0 via the shared post-connect security path
 	default:
 		return false
 	}

@@ -117,6 +117,12 @@ func (wp *WireGuardPanel) onConnectProfile(row *WireGuardRow) {
 					wp.host.SetStatus(fmt.Sprintf("Disconnected from %s", name))
 					if ctrl := wp.host.VPNManager(); ctrl != nil {
 						ctrl.UnregisterConnection(row.profile.ID())
+						// Restore the system (kill switch/DNS/IPv6) if no other
+						// tunnel remains; a no-op while another is active.
+						ctrl.TeardownTunnelSecurity()
+						// Stop traffic statistics (M4) and quality monitoring (M3).
+						ctrl.StopStatsCollection()
+						ctrl.StopQualityMonitor()
 					}
 					wp.host.UpdateTrayStatus(ports.TrayDisconnected, "")
 				}
@@ -152,6 +158,18 @@ func (wp *WireGuardPanel) onConnectProfile(row *WireGuardRow) {
 							Name:     name,
 							Status:   vpntypes.StatusConnected,
 						})
+						// Traffic statistics (M4): collect bytes from the WireGuard
+						// interface so the Stats panel has real per-protocol data.
+						if iface := row.profile.InterfaceName; iface != "" {
+							ctrl.StartStatsCollection(
+								row.profile.ID(),
+								vpntypes.ProviderWireGuard,
+								iface,
+								row.profile.Endpoint,
+							)
+							// Connection quality (M3): live latency toward the endpoint.
+							ctrl.StartQualityMonitor(iface, row.profile.Endpoint)
+						}
 					}
 					wp.host.UpdateTrayStatus(ports.TrayConnected, name)
 				}
@@ -203,6 +221,17 @@ func (wp *WireGuardPanel) DisconnectActive() error {
 	for _, id := range ids {
 		ctrl.UnregisterConnection(id)
 	}
+	// All WireGuard tunnels are down and unregistered; restore the system
+	// (kill switch/DNS/IPv6) if no other protocol remains active. A no-op
+	// while another tunnel is up.
+	ctrl.TeardownTunnelSecurity()
+	// Stop traffic statistics (M4) and quality monitoring (M3) for the tunnels we
+	// just brought down.
+	if summary := ctrl.StopStatsCollection(); summary != nil {
+		logger.LogInfo("WireGuard stats: down=%d up=%d duration=%v",
+			summary.TotalBytesIn, summary.TotalBytesOut, summary.Duration)
+	}
+	ctrl.StopQualityMonitor()
 	glib.IdleAdd(func() {
 		wp.updateAllRows()
 		// The tunnel is down and its registry entry is gone; reset the tray so it

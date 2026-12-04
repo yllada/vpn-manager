@@ -27,6 +27,10 @@ type Provider struct {
 	connections map[string]*Connection
 	client      *Client
 	profileDir  string
+	// onEstablished is invoked on the goroutine once the tunnel is confirmed
+	// up. It lets the host arm the protocol-agnostic post-connection features
+	// (kill switch, DNS, IPv6 protection) that WireGuard previously skipped.
+	onEstablished func(profileID, name, vpnIP, iface string)
 }
 
 // Connection represents an active WireGuard connection.
@@ -187,22 +191,37 @@ func (p *Provider) Connect(ctx context.Context, profile vpntypes.VPNProfile, aut
 
 	p.connections[profile.ID()] = conn
 
-	// Start connection
-	resilience.SafeGoWithName("wireguard-run-connection", func() {
-		p.runConnection(ctx, conn)
-	})
+	// runConnection is invoked SYNCHRONOUSLY so Connect returns the actual
+	// result of the daemon's wg-quick up — not nil. This is what lets the UI
+	// register the connection as connected only after the tunnel is confirmed
+	// up (previously a failed wg-quick up left a ghost registry entry).
+	p.runConnection(ctx, conn)
 
+	if status := conn.GetStatus(); status != StatusConnected {
+		errStr := conn.LastError
+		if errStr == "" {
+			errStr = "wireguard connection failed"
+		}
+		return fmt.Errorf("%s", errStr)
+	}
 	return nil
 }
 
-// runConnection manages the WireGuard connection lifecycle.
+// daemonAvailableFn mirrors daemon.IsDaemonAvailable as a package var so tests
+// can deterministically force the daemon-absent path without touching the
+// real socket.
+var daemonAvailableFn = daemon.IsDaemonAvailable
+
+// runConnection manages the WireGuard connection lifecycle. It is invoked
+// synchronously from Connect so the daemon's wg-quick up result is reflected
+// in conn.Status before Connect returns (see Connect).
 func (p *Provider) runConnection(ctx context.Context, conn *Connection) {
 	logger.LogDebug("wireguard", "Connecting to %s...", conn.Profile.Name())
 
 	configPath := conn.Profile.ConfigPath
 
 	// Use daemon for privileged operations (required)
-	if !daemon.IsDaemonAvailable() {
+	if !daemonAvailableFn() {
 		logger.LogDebug("wireguard", "Connection failed: vpn-managerd daemon is not running")
 		conn.mu.Lock()
 		conn.Status = StatusError
@@ -243,6 +262,15 @@ func (p *Provider) runConnection(ctx context.Context, conn *Connection) {
 	// Wait a moment for interface to be fully up
 	time.Sleep(500 * time.Millisecond)
 
+	// Arm protocol-agnostic security features for the confirmed tunnel, using
+	// the profile's own interface name so the kill switch / DNS firewall target
+	// the right device.
+	if conn.Profile != nil {
+		p.runEstablished(conn.ProfileID, conn.Profile.Name(), conn.IPAddress, conn.Profile.InterfaceName)
+	} else {
+		p.runEstablished(conn.ProfileID, "", conn.IPAddress, "")
+	}
+
 	// Extract IP address from interface if not already set
 	if conn.IPAddress == "" {
 		resilience.SafeGoWithName("wireguard-update-info", func() {
@@ -254,6 +282,22 @@ func (p *Provider) runConnection(ctx context.Context, conn *Connection) {
 	resilience.SafeGoWithName("wireguard-monitor", func() {
 		p.monitorConnection(ctx, conn)
 	})
+}
+
+// SetOnEstablished registers the hook fired once the tunnel is confirmed up.
+// profileID and name identify the profile; vpnIP is the tunnel's own address
+// (empty until discovered, if at all); iface is the tunnel's network
+// interface (e.g. wg0, tailscale0) used to arm the kill switch / DNS firewall.
+func (p *Provider) SetOnEstablished(fn func(profileID, name, vpnIP, iface string)) {
+	p.onEstablished = fn
+}
+
+// runEstablished invokes the onEstablished hook (no-op when unset).
+func (p *Provider) runEstablished(profileID, name, vpnIP, iface string) {
+	if p.onEstablished == nil {
+		return
+	}
+	p.onEstablished(profileID, name, vpnIP, iface)
 }
 
 // updateConnectionInfo extracts connection details from the interface.

@@ -703,26 +703,6 @@ func (pd *PreferencesDialog) updateCustomDNSVisibility() {
 	pd.customDNSRow.SetVisible(shouldShow)
 }
 
-// validateCustomDNSEntry validates the custom DNS entry field.
-// Shows error styling if the input is invalid.
-func (pd *PreferencesDialog) validateCustomDNSEntry() {
-	if pd.customDNSRow == nil {
-		return
-	}
-
-	text := pd.customDNSRow.Text()
-
-	// Validate using config helper
-	_, err := config.ValidateCustomDNS(text)
-
-	// In GTK4/Adwaita, we use AddCSSClass to show error state
-	if err != nil {
-		pd.customDNSRow.AddCSSClass("error")
-	} else {
-		pd.customDNSRow.RemoveCSSClass("error")
-	}
-}
-
 // syncSecurityDaemonState checks daemon availability and updates the security page UI accordingly.
 // When daemon is unavailable: shows warning banner and disables all security controls.
 // When daemon is available: hides banner and enables controls.

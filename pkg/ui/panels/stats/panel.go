@@ -8,7 +8,6 @@ import (
 
 	"github.com/diamondburned/gotk4-adwaita/pkg/adw"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
-	"github.com/yllada/vpn-manager/internal/vpn/network"
 	"github.com/yllada/vpn-manager/internal/vpn/stats"
 	"github.com/yllada/vpn-manager/pkg/ui/components"
 	"github.com/yllada/vpn-manager/pkg/ui/ports"
@@ -22,8 +21,7 @@ type StatsPanel struct {
 	box  *gtk.Box
 
 	// Data sources
-	statsManager   *stats.StatsManager
-	qualityMonitor *network.QualityMonitor
+	statsManager *stats.StatsManager
 
 	// Current session widgets
 	sessionGroup     *adw.PreferencesGroup
@@ -93,13 +91,6 @@ func (sp *StatsPanel) Refresh() {
 	sp.updateTodaySummary()
 	sp.updateWeeklyChart()
 	sp.updateSessionsList()
-}
-
-// SetQualityMonitor sets the quality monitor for connection quality display.
-func (sp *StatsPanel) SetQualityMonitor(qm *network.QualityMonitor) {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	sp.qualityMonitor = qm
 }
 
 // loadInitialData loads historical data on startup.

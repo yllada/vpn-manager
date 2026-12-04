@@ -228,7 +228,6 @@ func (at *AppTunnel) Enable(vpnInterface, vpnGateway string) error {
 	client := &daemon.SplitTunnelClient{}
 	_, err := client.Setup(daemon.TunnelSetupParams{
 		Mode:            string(at.mode),
-		Apps:            at.getAppExecutables(),
 		VPNInterface:    vpnInterface,
 		VPNGateway:      vpnGateway,
 		SplitDNSEnabled: at.splitDNSEnabled,
@@ -242,15 +241,6 @@ func (at *AppTunnel) Enable(vpnInterface, vpnGateway string) error {
 	at.enabled = true
 	log.Printf("AppTunnel: Enabled for interface %s (mode: %s) via daemon", vpnInterface, at.mode)
 	return nil
-}
-
-// getAppExecutables returns the list of app executables.
-func (at *AppTunnel) getAppExecutables() []string {
-	executables := make([]string, len(at.apps))
-	for i, app := range at.apps {
-		executables[i] = app.Executable
-	}
-	return executables
 }
 
 // Disable deactivates per-app tunneling.

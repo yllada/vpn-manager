@@ -62,6 +62,12 @@ var (
 	fwUnblockDoT   = firewall.UnblockDNSOverTLS
 	fwBlockDoH     = firewall.BlockDNSOverHTTPS
 	fwUnblockDoH   = firewall.UnblockDNSOverHTTPS
+	fwEnableIPv6   = firewall.EnableIPv6Protection
+	fwDisableIPv6  = firewall.DisableIPv6Protection
+	fwSaveIPv6     = firewall.SaveIPv6State
+	fwEnableKS     = firewall.EnableKillSwitch
+	fwDisableKS    = firewall.DisableKillSwitch
+	fwBlockAll     = firewall.EnableBlockAll
 )
 
 // Seams for the WireGuard handlers. getWireGuardManager returns the singleton
@@ -110,6 +116,7 @@ type KillSwitchEnableParams struct {
 	VPNServerIP  string   `json:"vpn_server_ip,omitempty"`
 	AllowLAN     bool     `json:"allow_lan"`
 	LANRanges    []string `json:"lan_ranges,omitempty"`
+	Mode         string   `json:"mode,omitempty"` // "auto", "always"; state.get surfaces it to the Hero badge
 }
 
 // KillSwitchEnableHandler returns a handler that enables the kill switch.
@@ -123,7 +130,7 @@ func KillSwitchEnableHandler(state *daemon.State) daemon.HandlerFunc {
 		ctx.Logger.Printf("Enabling kill switch for interface %s (allowLAN: %v)", params.VPNInterface, params.AllowLAN)
 
 		// Execute actual firewall operations
-		backend, err := firewall.EnableKillSwitch(firewall.KillSwitchParams{
+		backend, err := fwEnableKS(firewall.KillSwitchParams{
 			VPNInterface: params.VPNInterface,
 			VPNServerIP:  params.VPNServerIP,
 			AllowLAN:     params.AllowLAN,
@@ -139,6 +146,7 @@ func KillSwitchEnableHandler(state *daemon.State) daemon.HandlerFunc {
 			VPNIface: params.VPNInterface,
 			AllowLAN: params.AllowLAN,
 			Backend:  string(backend),
+			Mode:     params.Mode,
 		})
 
 		return map[string]any{
@@ -154,13 +162,17 @@ func KillSwitchDisableHandler(state *daemon.State) daemon.HandlerFunc {
 		ctx.Logger.Printf("Disabling kill switch")
 
 		// Execute actual firewall cleanup
-		if err := firewall.DisableKillSwitch(); err != nil {
+		if err := fwDisableKS(); err != nil {
 			ctx.Logger.Printf("Warning: kill switch disable had errors: %v", err)
 			// Continue anyway - best effort cleanup
 		}
 
-		// Update state
-		state.SetKillSwitchEnabled(false)
+		// Update state. Replace the whole record so the stale Mode/VPNIface from
+		// a previous arm does not outlive the teardown (state.get consumers).
+		state.SetKillSwitch(daemon.KillSwitchState{
+			Enabled: false,
+			Mode:    "off",
+		})
 
 		return map[string]bool{"enabled": false}, nil
 	}
@@ -191,7 +203,7 @@ func KillSwitchBlockAllHandler(state *daemon.State) daemon.HandlerFunc {
 		ctx.Logger.Printf("Enabling block-all kill switch mode")
 
 		// Execute actual firewall operations
-		backend, err := firewall.EnableBlockAll()
+		backend, err := fwBlockAll()
 		if err != nil {
 			return nil, err
 		}
@@ -202,6 +214,7 @@ func KillSwitchBlockAllHandler(state *daemon.State) daemon.HandlerFunc {
 			VPNIface: "lo", // Special marker for block-all mode
 			AllowLAN: false,
 			Backend:  string(backend),
+			Mode:     "block_all",
 		})
 
 		return map[string]any{
@@ -398,7 +411,7 @@ func IPv6EnableHandler(state *daemon.State) daemon.HandlerFunc {
 		ctx.Logger.Printf("Enabling IPv6 protection in mode: %s", params.Mode)
 
 		// Enable IPv6 blocking
-		originalSysctl, err := firewall.EnableIPv6Protection()
+		originalSysctl, err := fwEnableIPv6()
 		if err != nil {
 			return nil, err
 		}
@@ -418,6 +431,13 @@ func IPv6EnableHandler(state *daemon.State) daemon.HandlerFunc {
 			OriginalSysctl: originalSysctl,
 		})
 
+		// Persist the restore data so a daemon restart cannot strand
+		// disable_ipv6=1 (D9). A write failure degrades to the pre-fix
+		// behavior (in-memory only), so it is logged, not fatal.
+		if err := fwSaveIPv6(originalSysctl); err != nil {
+			ctx.Logger.Printf("Warning: failed to persist IPv6 restore data: %v", err)
+		}
+
 		return map[string]bool{"enabled": true}, nil
 	}
 }
@@ -431,7 +451,7 @@ func IPv6DisableHandler(state *daemon.State) daemon.HandlerFunc {
 		ipv6State := state.GetIPv6Protection()
 
 		// Restore IPv6
-		if err := firewall.DisableIPv6Protection(ipv6State.OriginalSysctl); err != nil {
+		if err := fwDisableIPv6(ipv6State.OriginalSysctl); err != nil {
 			ctx.Logger.Printf("Warning: IPv6 restore had errors: %v", err)
 		}
 
@@ -463,7 +483,6 @@ func IPv6StatusHandler(state *daemon.State) daemon.HandlerFunc {
 // TunnelSetupParams contains parameters for setting up split tunneling.
 type TunnelSetupParams struct {
 	Mode            string   `json:"mode"` // "include", "exclude"
-	Apps            []string `json:"apps"`
 	VPNInterface    string   `json:"vpn_interface"`
 	VPNGateway      string   `json:"vpn_gateway"`
 	SplitDNSEnabled bool     `json:"split_dns_enabled"`
@@ -499,7 +518,6 @@ func TunnelSetupHandler(state *daemon.State) daemon.HandlerFunc {
 		state.SetSplitTunnel(daemon.SplitTunnelState{
 			Enabled:  true,
 			Mode:     params.Mode,
-			Apps:     params.Apps,
 			VPNIface: params.VPNInterface,
 		})
 
@@ -686,13 +704,6 @@ func OpenVPNConnectHandler(state *daemon.State) daemon.HandlerFunc {
 			return nil, err
 		}
 
-		// Update state
-		state.SetOpenVPNConnection(params.ProfileID, daemon.VPNConnectionState{
-			ProfileID:  params.ProfileID,
-			Status:     vpn.StatusConnecting,
-			ConfigPath: params.ConfigPath,
-		})
-
 		return result, nil
 	}
 }
@@ -713,9 +724,6 @@ func OpenVPNDisconnectHandler(state *daemon.State) daemon.HandlerFunc {
 		if err := manager.Disconnect(params.ProfileID); err != nil {
 			return nil, err
 		}
-
-		// Update state
-		state.RemoveOpenVPNConnection(params.ProfileID)
 
 		return map[string]bool{"disconnected": true}, nil
 	}
@@ -764,15 +772,6 @@ func WireGuardConnectHandler(state *daemon.State) daemon.HandlerFunc {
 			return nil, err
 		}
 
-		// Update state
-		state.SetWireGuardConnection(result.InterfaceName, daemon.VPNConnectionState{
-			ProfileID:     result.InterfaceName,
-			Status:        vpn.StatusConnected,
-			ConfigPath:    params.ConfigPath,
-			InterfaceName: result.InterfaceName,
-			IPAddress:     result.IPAddress,
-		})
-
 		return result, nil
 	}
 }
@@ -801,9 +800,6 @@ func WireGuardDisconnectHandler(state *daemon.State) daemon.HandlerFunc {
 		} else if err := manager.Disconnect(params.InterfaceName); err != nil {
 			return nil, err
 		}
-
-		// Update state
-		state.RemoveWireGuardConnection(params.InterfaceName)
 
 		return map[string]bool{"disconnected": true}, nil
 	}

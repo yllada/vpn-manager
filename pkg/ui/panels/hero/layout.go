@@ -67,7 +67,6 @@ func (hp *HeroPanel) createLayout() {
 	buildSecurityBadge(hp.securityBox, &hp.secKillDot, &hp.secKillValue)
 	buildSecurityBadge(hp.securityBox, &hp.secDNSDot, &hp.secDNSValue)
 	buildSecurityBadge(hp.securityBox, &hp.secIPv6Dot, &hp.secIPv6Value)
-	buildSecurityBadge(hp.securityBox, &hp.secThreatsDot, &hp.secThreatsValue)
 	hp.connectedView.Append(hp.securityBox)
 
 	hp.connectButton = gtk.NewButtonWithLabel("Connect")
@@ -402,8 +401,6 @@ func (hp *HeroPanel) updateSecurityBadges() {
 	hp.setSecurityBadge(&hp.secKillDot, &hp.secKillValue, ksEnabled, "Kill Switch", ksLabel, "Off")
 	hp.setSecurityBadge(&hp.secDNSDot, &hp.secDNSValue, snap.DNSProtection.Enabled, "DNS", "Active", "Off")
 	hp.setSecurityBadge(&hp.secIPv6Dot, &hp.secIPv6Value, snap.IPv6Protection.Enabled, "IPv6", "Active", "Off")
-	// Threat Firewall badge: placeholder until Tier A.1 lands.
-	hp.setSecurityBadge(&hp.secThreatsDot, &hp.secThreatsValue, false, "Threats", "", "Soon")
 }
 
 // formatLatency renders the latency value with the quality adjective from

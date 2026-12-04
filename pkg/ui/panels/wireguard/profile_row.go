@@ -108,7 +108,7 @@ func (wp *WireGuardPanel) updateRowStatus(row *WireGuardRow) {
 		row.expanderRow.SetExpanded(true)
 		// Update stats using thread-safe accessor
 		bytesSent, bytesRecv, _ := conn.GetStats()
-		row.trafficRow.SetSubtitle(fmt.Sprintf("↑ %s  ↓ %s", components.FormatBytes(bytesSent), components.FormatBytes(bytesRecv)))
+		row.trafficRow.SetSubtitle(fmt.Sprintf("↑ %s  ↓ %s", components.FormatBytesCompact(bytesSent), components.FormatBytesCompact(bytesRecv)))
 	case wireguard.StatusError:
 		// Previously unhandled: a failed connect left the row stuck showing
 		// "Connecting…" with the spinner running. Now it surfaces as a retryable

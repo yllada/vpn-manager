@@ -10,6 +10,7 @@ import (
 	"github.com/yllada/vpn-manager/internal/daemon"
 	"github.com/yllada/vpn-manager/internal/vpn"
 	"github.com/yllada/vpn-manager/internal/vpn/health"
+	"github.com/yllada/vpn-manager/internal/vpn/network"
 	"github.com/yllada/vpn-manager/internal/vpn/profile"
 	"github.com/yllada/vpn-manager/internal/vpn/stats"
 	"github.com/yllada/vpn-manager/internal/vpn/trust"
@@ -35,6 +36,9 @@ type VPNController interface {
 	ActiveConnections() []vpn.ActiveConnection
 	RegisterConnection(conn vpn.ActiveConnection)
 	UnregisterConnection(id string)
+	// TeardownTunnelSecurity restores the shared security state (kill switch/DNS/
+	// IPv6) after a tunnel drops, unless another protocol is still connected.
+	TeardownTunnelSecurity()
 
 	// Profiles and ancillary services.
 	ProfileManager() *profile.ProfileManager
@@ -49,6 +53,13 @@ type VPNController interface {
 	// Traffic statistics (Tailscale panel).
 	StartStatsCollection(profileID string, providerType vpntypes.VPNProviderType, vpnIface, serverAddr string) string
 	StopStatsCollection() *stats.SessionSummary
+
+	// Connection quality (M3): live latency/bandwidth measurement for the active
+	// tunnel. Start/Stop are co-located with stats collection per protocol;
+	// QualityMonitor returns the current live monitor (nil when no tunnel up).
+	StartQualityMonitor(vpnIface, serverAddr string)
+	StopQualityMonitor()
+	QualityMonitor() *network.QualityMonitor
 }
 
 // TrayState enumerates the connection states the system tray icon can reflect.

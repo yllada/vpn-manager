@@ -38,8 +38,6 @@ type HeroPanel struct {
 	secDNSValue       *gtk.Label
 	secIPv6Dot        *gtk.Label
 	secIPv6Value      *gtk.Label
-	secThreatsDot     *gtk.Label
-	secThreatsValue   *gtk.Label
 	lastSecurityCheck time.Time // daemon snapshot throttle (5s)
 	trafficGraph      *components.LiveTrafficGraph
 	connectButton     *gtk.Button

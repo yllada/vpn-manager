@@ -81,6 +81,12 @@ var errorHints = []errorHint{
 		substrings: []string{"already connected", "already connecting"},
 		codes:      []vpnerrors.ErrorCode{vpnerrors.ErrCodeAlreadyConnected},
 	},
+	{
+		title:      "Another tunnel is active",
+		body:       "Another VPN tunnel is already connected or connecting. Disconnect it first, or switch to this profile from its panel.",
+		substrings: []string{"another vpn tunnel is already active"},
+		codes:      []vpnerrors.ErrorCode{vpnerrors.ErrCodeOtherTunnelActive},
+	},
 }
 
 // ExplainError converts an error into a user-facing (title, body) pair with an

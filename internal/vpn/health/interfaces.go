@@ -131,4 +131,8 @@ type ConnectionHealth struct {
 	ConsecutiveFails  int
 	ReconnectAttempts int
 	Latency           time.Duration
+	// Reconnecting is the in-flight guard (M1): when true a reconnect for this
+	// profile is already running, so a duplicate spawn from health-state
+	// flapping is dropped instead of piling up concurrent reconnects.
+	Reconnecting bool
 }

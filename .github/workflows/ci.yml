@@ -105,13 +105,11 @@ jobs:
 
       - name: Run tests
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "Running tests WITH race detector (PR)"
-            go test -v -race -coverprofile=coverage.out -covermode=atomic ./...
-          else
-            echo "Running tests WITHOUT race detector (push)"
-            go test -v -coverprofile=coverage.out -covermode=atomic ./...
-          fi
+          # The race detector always runs, on pushes to main/develop as well as
+          # pull requests: a data race caught on main is worse than the extra
+          # ~2x wall time, and the 15-minute timeout already budgets for it.
+          echo "Running tests WITH race detector"
+          go test -v -race -coverprofile=coverage.out -covermode=atomic ./...
         env:
           CGO_ENABLED: 1
 

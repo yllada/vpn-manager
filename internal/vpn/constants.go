@@ -82,30 +82,6 @@ const (
 	DNSNftablesTableName = "vpn_dns_protect"
 )
 
-// =============================================================================
-// STATE FILE CONSTANTS
-// =============================================================================
-
-const (
-	// KillSwitchStateFile is the filename for kill switch state persistence.
-	KillSwitchStateFile = "killswitch.state"
-)
-
-// =============================================================================
-// SYSTEMD SERVICE CONSTANTS
-// =============================================================================
-
-const (
-	// KillSwitchServiceName is the systemd service name for kill switch persistence.
-	KillSwitchServiceName = "vpn-manager-killswitch"
-
-	// SystemdServiceDir is the directory for systemd service files.
-	SystemdServiceDir = "/etc/systemd/system"
-
-	// VPNManagerBinaryPath is the expected path for the vpn-manager binary.
-	VPNManagerBinaryPath = "/usr/bin/vpn-manager"
-)
-
 // LAN ranges (RFC 1918 private addresses) for kill switch LAN access toggle.
 // These are the default ranges allowed when AllowLAN is enabled.
 var DefaultLANRanges = []string{
