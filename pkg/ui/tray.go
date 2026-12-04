@@ -545,6 +545,11 @@ func (t *TrayIndicator) disconnectCurrent() {
 				allDisconnected = false
 			} else {
 				logger.LogInfo("tray", "Tailscale disconnected from tray")
+				// Drop the registry entry and restore shared security, matching the
+				// panel disconnect paths; a stale entry would keep hasOtherActiveTunnel
+				// blocking new connects.
+				t.app.vpnManager.UnregisterConnection(vpntypes.ProtocolTailscale)
+				t.app.vpnManager.TeardownTunnelSecurity()
 				if t.app.config.ShowNotifications {
 					notify.Disconnected("Tailscale")
 				}
@@ -562,11 +567,24 @@ func (t *TrayIndicator) disconnectCurrent() {
 	if provider, ok := t.app.vpnManager.GetProvider(vpntypes.ProviderWireGuard); ok {
 		status, err := provider.Status(ctx)
 		if err == nil && status.Connected {
+			// Snapshot the registry entries before disconnect so they can be
+			// unregistered (provider.Disconnect clears the provider map, not the
+			// cross-protocol registry).
+			wgIDs := make([]string, 0)
+			for _, c := range t.app.vpnManager.ActiveConnections() {
+				if c.Protocol == vpntypes.ProtocolWireGuard {
+					wgIDs = append(wgIDs, c.ID)
+				}
+			}
 			if err := provider.Disconnect(ctx, nil); err != nil {
 				logger.LogError("tray", "WireGuard disconnect failed: %v", err)
 				allDisconnected = false
 			} else {
 				logger.LogInfo("tray", "WireGuard disconnected from tray")
+				for _, id := range wgIDs {
+					t.app.vpnManager.UnregisterConnection(id)
+				}
+				t.app.vpnManager.TeardownTunnelSecurity()
 				if t.app.config.ShowNotifications {
 					notify.Disconnected("WireGuard")
 				}
@@ -579,6 +597,11 @@ func (t *TrayIndicator) disconnectCurrent() {
 			}
 		}
 	}
+
+	// Restore shared security once more for the mixed / partially-failed case:
+	// if every tunnel that could be torn down is gone, disarm kill switch/DNS/
+	// IPv6. A no-op while any tunnel is still active.
+	t.app.vpnManager.TeardownTunnelSecurity()
 
 	// Only update tray to disconnected if ALL disconnects succeeded
 	if allDisconnected {
