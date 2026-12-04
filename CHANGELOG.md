@@ -5,6 +5,16 @@ All notable changes to VPN Manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.8.1] - 2026-12-04
+### Fixed
+- **WireGuard connection quality measured on the endpoint's real port.** `MeasureLatencyWithFallback` probed only 443/80/53, so a WireGuard endpoint on another port (e.g. 51820) was never reached and the quality bar sat at Poor. It now dials the port carried by the address; bare hosts (OpenVPN) keep the fallback list.
+- **Kill switch disable no longer reports success when cleanup fails.** The daemon propagated the firewall error instead of clearing the state, so `state.get` can't claim "off" while the block rules are still live.
+- **Unexpected OpenVPN drop and daemon desync now tear down security.** Both monitor paths delete the registry entry and run the shared teardown, so kill switch/DNS/IPv6 no longer stay armed behind a tunnel the GUI no longer tracks.
+- **Trust auto-connect respects the single-tunnel rule.** Provider auto-connect for WireGuard/Tailscale refuses to start while another protocol is active and registers the tunnel it starts, so it is visible to the switch flow and the exclusion gate.
+- **Failed WireGuard connect leaves no ghost entry.** `Provider.Connect` removes the record when `wg-quick up` fails, so the profile row no longer shows Error for a tunnel that never came up and a retry is not blocked.
+- **Tray disconnect-all, WireGuard profile delete, and Tailscale protocol switch clean the registry and security.** The tray path unregisters the tunnels it tears down and restores shared security; deleting a connected WireGuard profile and switching protocols from the hero page unregister the entry and run the teardown, matching the primary panel disconnect paths.
+- **WireGuard tunnels are drained on app exit.** The cross-protocol registry entry now carries the interface name, so `DisconnectAll` can bring the interface down via the daemon instead of failing validation with an empty name.
+
 ## [2.8.0] - 2026-12-04
 ### Added
 - **Kill switch, DNS and IPv6 protection for all tunnel protocols (C1).** Security protections previously only armed for OpenVPN. WireGuard and Tailscale connections now enable the kill switch, DNS redirect and IPv6 block on their own interface (`wg0`/`tailscale0`), and symmetrically restore them on disconnect.
