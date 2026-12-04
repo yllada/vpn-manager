@@ -256,6 +256,16 @@ func (wp *WireGuardPanel) onDeleteProfile(row *WireGuardRow) {
 		if conn != nil && conn.Status == wireguard.StatusConnected {
 			if err := wp.provider.Disconnect(context.Background(), row.profile); err != nil {
 				logger.LogWarn("WireGuard: Disconnect before delete failed: %v", err)
+			} else {
+				// Drop the cross-protocol registry entry and restore shared
+				// security (kill switch/DNS/IPv6) if no tunnel remains, matching
+				// the panel disconnect path. Without this the deleted profile's
+				// StatusConnected entry keeps hasOtherActiveTunnel blocking new
+				// connects and the firewall stays armed.
+				if ctrl := wp.host.VPNManager(); ctrl != nil {
+					ctrl.UnregisterConnection(row.profile.ID())
+					ctrl.TeardownTunnelSecurity()
+				}
 			}
 		}
 
