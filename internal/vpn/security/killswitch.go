@@ -149,6 +149,7 @@ func (ks *KillSwitch) Enable(vpnInterface string, vpnServerIP string) error {
 		VPNServerIP:  vpnServerIP,
 		AllowLAN:     ks.allowLAN,
 		LANRanges:    ks.lanRanges,
+		Mode:         string(ks.mode),
 	})
 	if err != nil {
 		return fmt.Errorf("daemon call failed: %w", err)

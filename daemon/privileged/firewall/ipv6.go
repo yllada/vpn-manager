@@ -2,12 +2,16 @@
 package firewall
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"net"
 	"os"
 	"os/exec"
 	"strings"
+
+	"github.com/yllada/vpn-manager/internal/atomicfile"
+	"github.com/yllada/vpn-manager/internal/paths"
 )
 
 // =============================================================================
@@ -76,6 +80,15 @@ func EnableIPv6Protection() (map[string]string, error) {
 
 // DisableIPv6Protection restores IPv6 settings.
 func DisableIPv6Protection(originalSysctl map[string]string) error {
+	// The restore data is persisted across daemon restarts (D9): if the in-
+	// memory map was lost, fall back to the stored values so a restarted
+	// daemon can still restore the sysctls it disabled before.
+	if len(originalSysctl) == 0 {
+		if stored, err := LoadIPv6State(); err == nil {
+			originalSysctl = stored
+		}
+	}
+
 	// Restore sysctl settings
 	if err := restoreIPv6Sysctl(originalSysctl); err != nil {
 		log.Printf("[firewall] Warning: failed to restore sysctl settings: %v", err)
@@ -88,6 +101,10 @@ func DisableIPv6Protection(originalSysctl map[string]string) error {
 	if err := unblockIPv6Iptables(); err != nil {
 		log.Printf("[firewall] Warning: failed to remove ip6tables rules: %v", err)
 	}
+
+	// The restore data has been consumed; clear it so the next enable starts
+	// from a clean state and a later disable cannot double-restore stale values.
+	clearIPv6State()
 
 	log.Printf("[firewall] IPv6 protection disabled")
 	return nil
@@ -147,7 +164,9 @@ func disableIPv6Sysctl(interfaces []string) (map[string]string, bool) {
 }
 
 // restoreIPv6Sysctl restores original IPv6 sysctl settings.
-func restoreIPv6Sysctl(original map[string]string) error {
+// restoreIPv6Sysctl is a var seam so tests can pin the exact map that
+// DisableIPv6Protection restores without touching /proc/sys.
+var restoreIPv6Sysctl = func(original map[string]string) error {
 	var lastErr error
 
 	for key, value := range original {
@@ -167,6 +186,12 @@ func restoreIPv6Sysctl(original map[string]string) error {
 	}
 
 	return lastErr
+}
+
+// ClearIPv6State is a var seam so tests can observe the consume-and-clear
+// lifecycle without deleting the real root-owned file.
+var clearIPv6State = func() {
+	_ = os.Remove(ipv6RestoreStatePath)
 }
 
 // getSysctl reads a sysctl value from /proc/sys.
@@ -317,6 +342,43 @@ func unblockIPv6Nftables() error {
 
 // WebRTC STUN/TURN ports
 var webrtcPorts = []string{"3478", "5349", "19302"}
+
+// ipv6RestoreStatePath holds the original per-interface disable_ipv6 values so
+// a daemon restart cannot strand them (see LoadIPv6State). It is a var seam so
+// tests can point it at a temp file; production keeps the root-owned state dir.
+var ipv6RestoreStatePath = paths.StateDir + "/ipv6-protection.state"
+
+// SaveIPv6State persists the original disable_ipv6 sysctl values captured at
+// protection time, so a restarted daemon can still restore them.
+func SaveIPv6State(originalSysctl map[string]string) error {
+	data, err := json.Marshal(originalSysctl)
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(ipv6RestoreStatePath, data, 0600)
+}
+
+// LoadIPv6State reads the persisted restore data. A missing file (no pending
+// restore) returns an empty map, not an error.
+func LoadIPv6State() (map[string]string, error) {
+	data, err := os.ReadFile(ipv6RestoreStatePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return map[string]string{}, nil
+		}
+		return nil, err
+	}
+	var m map[string]string
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// ClearIPv6State removes the persisted restore data after a successful restore.
+func ClearIPv6State() {
+	_ = os.Remove(ipv6RestoreStatePath)
+}
 
 // BlockWebRTCPorts blocks outgoing STUN/TURN ports used by WebRTC.
 func BlockWebRTCPorts() error {

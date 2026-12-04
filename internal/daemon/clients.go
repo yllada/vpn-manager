@@ -28,6 +28,7 @@ type KillSwitchEnableParams struct {
 	VPNServerIP  string   `json:"vpn_server_ip,omitempty"`
 	AllowLAN     bool     `json:"allow_lan"`
 	LANRanges    []string `json:"lan_ranges,omitempty"`
+	Mode         string   `json:"mode,omitempty"` // "auto" or "always"; surfaced to the Hero badge via state.get
 }
 
 // KillSwitchEnableResult contains the response from enabling kill switch.
@@ -254,7 +255,6 @@ type SplitTunnelClient struct{}
 // TunnelSetupParams matches daemon/privileged.TunnelSetupParams
 type TunnelSetupParams struct {
 	Mode            string   `json:"mode"` // "include", "exclude"
-	Apps            []string `json:"apps"`
 	VPNInterface    string   `json:"vpn_interface"`
 	VPNGateway      string   `json:"vpn_gateway"`
 	SplitDNSEnabled bool     `json:"split_dns_enabled"`
